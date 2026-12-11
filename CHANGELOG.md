@@ -1,5 +1,14 @@
 # Changelog
 
+## Unreleased
+
+- The chat window now shrinks to a bit over half the screen height in the top right corner while working.
+- A glowing orange notice with a red recording dot shows above the chat input, centred on the chat window, while the screen is in use. It belongs to the chat window: it moves with it and goes under any window raised over it.
+- The chat window and the notice are blanked out of whole-screen screenshots, where they are visible, and left out of the window list.
+- A screenshot of a single window shows that window in full, even where the chat window covers it.
+- A screenshot of a single window brings that window to the front and focuses it, so it is drawn as the active window.
+- The chat window is placed correctly after it is un-maximized, instead of being left centred.
+
 ## 0.2.0 - 2026-12-11
 
 First release.

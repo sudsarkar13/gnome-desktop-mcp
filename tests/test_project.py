@@ -37,6 +37,12 @@ class ExtensionContractTests(unittest.TestCase):
             with self.subTest(method=name):
                 self.assertRegex(source, rf"\n    {name}(Async)?\(")
 
+    def test_every_style_class_the_extension_uses_is_defined(self):
+        used = set(re.findall(r"style_class: '([\w-]+)'", read("extension/extension.js")))
+        defined = set(re.findall(r"^\.([\w-]+)\s*{", read("extension/stylesheet.css"), re.M))
+        self.assertTrue(used)
+        self.assertEqual(used, defined)
+
     def test_windows_carry_the_fields_the_server_reads(self):
         source = read("extension/extension.js")
         listing = source[source.index("    Windows()"):source.index("    Raise(")]

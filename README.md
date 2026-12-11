@@ -17,8 +17,10 @@ Not affiliated with Anthropic.
 
 - Presses buttons, flips switches and fills text fields through accessibility, so your mouse and keyboard stay free.
 - Shows a second, orange cursor that glides to whatever is being pressed.
-- Moves the Claude desktop window to the side while working, and puts it back afterwards.
-- Takes screenshots of the whole screen or of a single window.
+- Moves the Claude desktop window to the top right corner a bit over half the screen height while working, and puts it back afterwards.
+- Shows a glowing orange notice with a red recording dot, just above the chat input, so it is clear the screen is in use. It is attached to the chat window and moves with it.
+- Blanks that window out of whole-screen screenshots and leaves it out of window lists, so only the app being worked on is seen.
+- Takes screenshots of the whole screen or of a single window. A window shot shows the whole window, even where the chat window covers it.
 - Asks for screen permission once. You can revoke it at any time.
 
 ## Requirements
@@ -86,7 +88,7 @@ To stop at any moment, use the stop button in the orange indicator on the top ba
 
 ## How it works
 
-1. Claude starts a session. The Claude window moves to the right to make room.
+1. Claude starts a session. The Claude window moves to the top right corner to make room.
 
    ![The Claude window before a session starts](screenshots/before.png)
 

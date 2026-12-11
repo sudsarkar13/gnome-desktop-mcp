@@ -1,4 +1,6 @@
-import io
+import json
+import os
+import tempfile
 import unittest
 from unittest import mock
 
@@ -14,8 +16,8 @@ from server import DesktopError
 from .helpers import active_desktop, quiet_time
 
 
-def make_frame(width, height):
-    buffer = Gst.Buffer.new_wrapped(bytes(width * height * 4))
+def make_frame(width, height, fill=0):
+    buffer = Gst.Buffer.new_wrapped(bytes([fill]) * (width * height * 4))
     caps = Gst.Caps.from_string(
         f"video/x-raw,format=RGBx,width={width},height={height},framerate=0/1")
     return Gst.Sample.new(buffer, caps, None, None)
@@ -29,12 +31,50 @@ class FakeSink:
         return self.sample
 
 
-def picture_size(data):
+def load(data):
     loader = GdkPixbuf.PixbufLoader()
     loader.write(data)
     loader.close()
-    image = loader.get_pixbuf()
+    return loader.get_pixbuf()
+
+
+def picture_size(data):
+    image = load(data)
     return image.get_width(), image.get_height()
+
+
+def pixel(data, x, y):
+    image = load(data)
+    start = y * image.get_rowstride() + x * image.get_n_channels()
+    return tuple(image.get_pixels()[start:start + 3])
+
+
+WHITE = (255, 255, 255)
+HIDDEN = (0x20, 0x20, 0x20)
+
+
+def save_picture(width, height, fill):
+    """A PNG file like the one the extension writes for a window."""
+    image = GdkPixbuf.Pixbuf.new(GdkPixbuf.Colorspace.RGB, False, 8, width, height)
+    image.fill(fill)
+    handle, path = tempfile.mkstemp(suffix=".png")
+    os.close(handle)
+    image.savev(path, "png", [], [])
+    return path
+
+
+class ListWindowsTests(unittest.TestCase):
+    def test_claude_and_system_windows_are_left_out(self):
+        listing = [
+            {"id": 1, "app": "gnome-calculator", "title": "Calculator", "width": 300, "height": 400},
+            {"id": 2, "app": "Claude", "title": "Claude", "width": 440, "height": 500},
+            {"id": 3, "app": "gnome-shell", "title": "Screen Sharing", "width": 200, "height": 100},
+            {"id": 4, "app": None, "title": "No class", "width": 50, "height": 50},
+        ]
+        with mock.patch.object(server, "windows", return_value=listing):
+            text = active_desktop().list_windows()
+        self.assertEqual(text.splitlines(), ["1 gnome-calculator: 'Calculator' 300x400",
+                                             "4 None: 'No class' 50x50"])
 
 
 @unittest.skipUnless(Gst.ElementFactory.find("pngenc"), "needs the GStreamer png encoder")
@@ -44,13 +84,29 @@ class ScreenshotTests(unittest.TestCase):
         # a 2x screen: 1366x768 logical pixels, 2732x1536 in the frame
         self.desktop.screen_size = (1366, 768)
         self.desktop.sink = FakeSink(make_frame(2732, 1536))
-        self.shell = mock.patch.object(server, "shell").start()
+        self.masked = []
+        self.captured = []
+        self.shell = mock.patch.object(server, "shell", side_effect=self.fake_shell).start()
         self.windows = mock.patch.object(server, "windows", return_value=[
-            {"id": 7, "x": 100, "y": 50, "width": 400, "height": 300},
-            {"id": 8, "x": 0, "y": 0, "width": 1000, "height": 600},
+            {"id": 7, "app": "calc", "x": 100, "y": 50, "width": 400, "height": 300},
+            {"id": 8, "app": "calc", "x": 0, "y": 0, "width": 1000, "height": 600},
+            {"id": 9, "app": "Claude", "x": 1000, "y": 0, "width": 366, "height": 400},
         ]).start()
         quiet_time()
         self.addCleanup(mock.patch.stopall)
+
+    def fake_shell(self, method, signature=None, *args):
+        if method == "Masked":
+            return (json.dumps(self.masked),)
+        if method == "Capture":
+            # a 2x screen again: the window is drawn at twice its size
+            size = {7: (800, 600), 8: (2000, 1200)}[args[0]]
+            self.captured.append(save_picture(*size, 0xFFFFFFFF))
+            return (self.captured[-1],)
+        return None
+
+    def asked_for(self, method):
+        return [call for call in self.shell.call_args_list if call.args[0] == method]
 
     def test_whole_screen_is_scaled_down_to_the_size_limit(self):
         data, size = self.desktop.screenshot()
@@ -58,12 +114,29 @@ class ScreenshotTests(unittest.TestCase):
         self.assertEqual(picture_size(data), (1366, 768))
         self.assertEqual(self.desktop.view, (0, 0, 1366, 768, 1366, 768))
 
-    def test_window_is_cut_out_of_the_frame(self):
+    def test_window_is_captured_on_its_own(self):
         data, size = self.desktop.screenshot(window=7)
         self.assertEqual(size, (800, 600))
         self.assertEqual(picture_size(data), (800, 600))
         self.assertEqual(self.desktop.view, (100, 50, 400, 300, 800, 600))
-        self.shell.assert_called_once_with("Raise", "(u)", 7)
+        self.assertEqual(self.asked_for("Raise"), [mock.call("Raise", "(u)", 7)])
+        self.assertEqual(self.asked_for("Capture"), [mock.call("Capture", "(u)", 7)])
+
+    def test_a_window_picture_is_never_blanked_or_taken_from_the_screen(self):
+        self.masked = [[100, 50, 400, 300]]  # Claude covering the whole window
+        data, _ = self.desktop.screenshot(window=7)
+        self.assertEqual(pixel(data, 400, 300), WHITE)
+        self.assertEqual(self.asked_for("Masked"), [])
+
+    def test_the_picture_file_is_deleted_after_reading(self):
+        self.desktop.screenshot(window=7)
+        self.assertFalse(os.path.exists(self.captured[0]))
+
+    def test_window_that_cannot_be_captured(self):
+        for reply in (None, ("",)):
+            with mock.patch.object(server, "shell", return_value=reply):
+                with self.assertRaisesRegex(DesktopError, "Could not capture"):
+                    self.desktop.screenshot(window=7)
 
     def test_a_large_window_is_scaled_down_too(self):
         _, size = self.desktop.screenshot(window=8)
@@ -77,7 +150,12 @@ class ScreenshotTests(unittest.TestCase):
     def test_unknown_window(self):
         with self.assertRaisesRegex(DesktopError, "No window with id 99"):
             self.desktop.screenshot(window=99)
-        self.shell.assert_not_called()
+        self.assertEqual(self.asked_for("Raise"), [])
+
+    def test_claudes_own_window_cannot_be_captured(self):
+        with self.assertRaisesRegex(DesktopError, "No window with id 9"):
+            self.desktop.screenshot(window=9)
+        self.assertEqual(self.asked_for("Raise"), [])
 
     def test_no_picture_yet(self):
         self.desktop.sink = FakeSink(None)
@@ -89,6 +167,50 @@ class ScreenshotTests(unittest.TestCase):
         self.desktop.sink = FakeSink(None)
         _, size = self.desktop.screenshot()
         self.assertEqual(size, (1366, 768))
+
+
+@unittest.skipUnless(Gst.ElementFactory.find("pngenc"), "needs the GStreamer png encoder")
+class HiddenAreaTests(unittest.TestCase):
+    def setUp(self):
+        self.desktop = active_desktop()
+        self.desktop.screen_size = (1366, 768)
+        self.desktop.sink = FakeSink(make_frame(2732, 1536, fill=255))
+        self.masked = []
+        mock.patch.object(server, "shell", side_effect=self.fake_shell).start()
+        mock.patch.object(server, "windows", return_value=[
+            {"id": 7, "app": "calc", "x": 100, "y": 50, "width": 400, "height": 300},
+        ]).start()
+        quiet_time()
+        self.addCleanup(mock.patch.stopall)
+
+    def fake_shell(self, method, signature=None, *args):
+        return (json.dumps(self.masked),) if method == "Masked" else None
+
+    def test_the_listed_area_is_blanked_and_the_rest_is_kept(self):
+        self.masked = [[100, 50, 400, 300]]
+        data, _ = self.desktop.screenshot()
+        self.assertEqual(pixel(data, 300, 200), HIDDEN)
+        self.assertEqual(pixel(data, 50, 50), WHITE)
+        self.assertEqual(pixel(data, 600, 400), WHITE)
+
+    def test_several_areas(self):
+        self.masked = [[0, 0, 100, 100], [1000, 500, 200, 200]]
+        data, _ = self.desktop.screenshot()
+        self.assertEqual(pixel(data, 50, 50), HIDDEN)
+        self.assertEqual(pixel(data, 1100, 600), HIDDEN)
+        self.assertEqual(pixel(data, 500, 300), WHITE)
+
+    def test_areas_partly_or_wholly_off_screen_are_handled(self):
+        self.masked = [[-50, -50, 100, 100], [5000, 5000, 10, 10], [1300, 700, 500, 500]]
+        data, _ = self.desktop.screenshot()
+        self.assertEqual(pixel(data, 10, 10), HIDDEN)
+        self.assertEqual(pixel(data, 1350, 750), HIDDEN)
+        self.assertEqual(pixel(data, 600, 400), WHITE)
+
+    def test_nothing_is_blanked_without_the_extension(self):
+        with mock.patch.object(server, "shell", return_value=None):
+            data, _ = self.desktop.screenshot()
+        self.assertEqual(pixel(data, 300, 200), WHITE)
 
 
 if __name__ == "__main__":
