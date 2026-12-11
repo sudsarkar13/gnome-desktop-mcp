@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=Revoke Computer Use Access
+Comment=Make GNOME ask again before the screen can be controlled
+Exec=/usr/bin/python3 @SERVER@ --revoke
+Icon=changes-prevent-symbolic
+Terminal=false
+Categories=Utility;
