@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.3.0 - 2026-12-12
 
 - The chat window now shrinks to a bit over half the screen height in the top right corner while working.
 - A glowing orange notice with a red recording dot shows above the chat input, centred on the chat window, while the screen is in use. It belongs to the chat window: it moves with it and goes under any window raised over it.
