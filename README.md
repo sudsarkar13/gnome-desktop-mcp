@@ -1,8 +1,17 @@
 # gnome-desktop-mcp
 
+[![Release](https://img.shields.io/github/v/release/sudsarkar13/gnome-desktop-mcp)](https://github.com/sudsarkar13/gnome-desktop-mcp/releases/latest)
+[![License: MIT](https://img.shields.io/badge/License-MIT-green)](LICENSE)
+![Ubuntu 26.04](https://img.shields.io/badge/Ubuntu-26.04-E95420?logo=ubuntu&logoColor=white)
+![GNOME 50](https://img.shields.io/badge/GNOME-50-4A86CF?logo=gnome&logoColor=white)
+![Wayland](https://img.shields.io/badge/display-Wayland-FFBC00?logo=wayland&logoColor=black)
+![Python 3](https://img.shields.io/badge/Python-3-3776AB?logo=python&logoColor=white)
+
 Computer use for Claude on Linux. An MCP server that lets Claude see and control a GNOME Wayland desktop, with its own cursor so you can keep using your mouse.
 
 Not affiliated with Anthropic.
+
+![Calculator being driven by the orange cursor, with the Claude window moved to the right](screenshots/working.png)
 
 ## What it does
 
@@ -34,13 +43,83 @@ git clone https://github.com/sudsarkar13/gnome-desktop-mcp.git
 
 Then log out and back in once, so GNOME loads the cursor extension.
 
-The installer registers the server with Claude Code. For another MCP client, run `/usr/bin/python3 ~/.local/share/claude-computer-use/server.py` as a stdio server.
+## Use with Claude
+
+Claude's built-in computer use isn't available on Linux. This server fills that gap by giving Claude the same kind of tools through [MCP](https://modelcontextprotocol.io).
+
+### Claude Code
+
+The installer registers the server for you. To do it by hand:
+
+```bash
+claude mcp add --scope user linux-desktop -- /usr/bin/python3 ~/.local/share/claude-computer-use/server.py
+```
+
+Start a new session and run `/mcp` to check that `linux-desktop` is connected.
+
+### Claude desktop app
+
+The **Code** tab uses the same settings as Claude Code, so there is nothing more to set up. Start a new session after installing.
+
+For regular chats, add this to `~/.config/Claude/claude_desktop_config.json`, with your own user name in the path, then restart the app. This route hasn't been tested yet.
+
+```json
+{
+  "mcpServers": {
+    "linux-desktop": {
+      "command": "/usr/bin/python3",
+      "args": ["/home/you/.local/share/claude-computer-use/server.py"]
+    }
+  }
+}
+```
+
+### Other MCP clients
+
+Run `/usr/bin/python3 ~/.local/share/claude-computer-use/server.py` as a stdio server.
 
 ## Use
 
 Ask for something on your screen, such as "open Calculator and work out 128 times 47". The first time, GNOME asks you to share the screen.
 
 To stop at any moment, use the stop button in the orange indicator on the top bar.
+
+## How it works
+
+1. Claude starts a session. The Claude window moves to the right to make room.
+
+   ![The Claude window before a session starts](screenshots/before.png)
+
+2. It opens the app and presses controls through accessibility. The orange cursor shows where, as in the picture at the top, and your own mouse stays where you left it.
+
+3. It takes a screenshot to check the result, then ends the session and puts the window back.
+
+   ![Calculator showing the result, 6016](screenshots/result.png)
+
+These were taken on a test desktop, with a plain window standing in for the Claude app.
+
+On a real desktop you get two pointers: the black one is yours, and the orange one is doing the work.
+
+<img src="screenshots/two-cursors.png" width="360" alt="Calculator with the user's black pointer on 7 and the orange cursor on the equals button">
+
+## Tools
+
+| Tool | What it does | Uses your mouse or keyboard |
+| --- | --- | --- |
+| `start_session` | Starts sharing the screen | No |
+| `open_app` | Opens an installed app by name | No |
+| `list_windows` | Lists open windows | No |
+| `screenshot` | Captures the screen or one window | No |
+| `list_elements` | Lists an app's buttons, switches and fields | No |
+| `press` | Presses one of those controls | No |
+| `set_text` | Replaces the text in a field | No |
+| `click` | Clicks a point on screen | Yes |
+| `move_mouse` | Moves the pointer | Yes |
+| `drag` | Drags from one point to another | Yes |
+| `scroll` | Scrolls at a point | Yes |
+| `type_text` | Types into the focused window | Yes |
+| `press_key` | Presses a key or shortcut | Yes |
+| `stop_session` | Stops sharing | No |
 
 ## Permission
 
