@@ -1,0 +1,84 @@
+import warnings
+from unittest import mock
+
+import gi
+
+gi.require_version("Atspi", "2.0")
+from gi.repository import Atspi  # noqa: E402
+
+import server
+
+
+def idle_desktop():
+    # PyGObject's event loop hook warns on newer Pythons whenever the main context runs.
+    # The test runner resets warning filters, so this has to happen while a test runs.
+    warnings.filterwarnings("ignore", category=DeprecationWarning, module=r"gi\.events")
+    return server.Desktop()
+
+
+def active_desktop():
+    """A Desktop that looks like it has a running session, without any portal."""
+    desktop = idle_desktop()
+    desktop.session = "/session"
+    desktop.node = 42
+    desktop.view = (0, 0, 1000, 500, 500, 250)
+    return desktop
+
+
+def quiet_time():
+    patcher = mock.patch.object(server.time, "sleep")
+    patcher.start()
+    return patcher
+
+
+class FakeActions:
+    def __init__(self, count):
+        self.count = count
+
+    def get_n_actions(self):
+        return self.count
+
+
+class FakeStates:
+    def __init__(self, states):
+        self.states = set(states)
+
+    def contains(self, state):
+        return state in self.states
+
+
+class FakeNode:
+    """Stands in for an Atspi.Accessible."""
+
+    def __init__(self, role="button", name="", states=(Atspi.StateType.SHOWING,),
+                 actions=1, children=(), description=""):
+        self.role = role
+        self.name = name
+        self.states = states
+        self.actions = actions
+        self.kids = list(children)
+        self.description = description
+
+    def get_name(self):
+        return self.name
+
+    def get_description(self):
+        return self.description
+
+    def get_role_name(self):
+        return self.role
+
+    def get_state_set(self):
+        return FakeStates(self.states)
+
+    def get_action_iface(self):
+        return None if self.actions is None else FakeActions(self.actions)
+
+    def get_relation_set(self):
+        return []
+
+    def get_child_count(self):
+        return len(self.kids)
+
+    def get_child_at_index(self, index):
+        return self.kids[index]

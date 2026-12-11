@@ -150,6 +150,14 @@ claude mcp remove --scope user linux-desktop
 rm -r ~/.local/share/claude-computer-use ~/.local/share/gnome-shell/extensions/computer-use@local ~/.local/share/applications/computer-use-revoke.desktop
 ```
 
+## Tests
+
+```bash
+python3 -m unittest
+```
+
+They run in about a second and don't touch your desktop or your saved permission. `pytest` works too.
+
 ## License
 
 MIT
