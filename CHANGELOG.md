@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.4.0 - 2026-12-12
+
+- Whole-screen screenshots no longer show a grey block where the chat window and the notice are. They show the wallpaper and any windows that lie under them, as if the chat window were not there. Your own screen does not flicker.
+- The extension only hands out screen pictures while a session is running.
+- To update, run `./install.sh` and log out and back in.
+
 ## 0.3.1 - 2026-12-12
 
 - The README pictures are now of a real desktop, with a picture of what Claude gets from a screenshot: only the app window, focused, without the Claude window.

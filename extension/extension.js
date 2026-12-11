@@ -3,6 +3,7 @@ import Gio from 'gi://Gio';
 import GLib from 'gi://GLib';
 import Meta from 'gi://Meta';
 import Mtk from 'gi://Mtk';
+import Shell from 'gi://Shell';
 import St from 'gi://St';
 
 import {Extension} from 'resource:///org/gnome/shell/extensions/extension.js';
@@ -29,6 +30,10 @@ const IFACE = `
     <method name="Capture">
       <arg type="u" direction="in" name="id"/>
       <arg type="s" direction="out" name="path"/>
+    </method>
+    <method name="Screen">
+      <arg type="s" direction="out" name="screen"/>
+      <arg type="s" direction="out" name="wallpaper"/>
     </method>
     <method name="Point">
       <arg type="d" direction="in" name="x"/>
@@ -155,7 +160,7 @@ export default class ComputerUseExtension extends Extension {
     Capture(id) {
         const window = this._windows().find(w => w.get_stable_sequence() === id);
         const actor = window?.get_compositor_private();
-        if (!actor)
+        if (!this._watch || !actor)
             return '';
         const frame = window.get_frame_rect();
         const buffer = window.get_buffer_rect();
@@ -165,11 +170,105 @@ export default class ComputerUseExtension extends Extension {
             width: frame.width,
             height: frame.height,
         }));
-        const path = GLib.build_filenamev([GLib.get_user_runtime_dir(),
-            `computer-use-${GLib.uuid_string_random()}.png`]);
+        const path = this._picturePath();
         surface.writeToPNG(path);
         surface.finish();
         return path;
+    }
+
+    // The whole screen as a PNG file, drawn with the chat window and the notice
+    // switched off for that one draw, so what lies under them shows instead.
+    // The draw finishes before anything is shown again, so you never see a flicker.
+    // GNOME does not draw the wallpaper under an opaque window, so the chat window
+    // leaves a transparent gap. The wallpaper comes as a second file, drawn on its
+    // own, for the caller to put under the first. Both files are for the caller to
+    // read and delete.
+    ScreenAsync(_params, invocation) {
+        const reply = (screen, wallpaper) =>
+            invocation.return_value(new GLib.Variant('(ss)', [screen, wallpaper]));
+        if (!this._watch) {
+            reply('', '');
+            return;
+        }
+        const monitor = Main.layoutManager.primaryMonitor;
+        const rect = new Mtk.Rectangle({
+            x: monitor.x,
+            y: monitor.y,
+            width: monitor.width,
+            height: monitor.height,
+        });
+        const scale = monitor.geometry_scale;
+        const draw = () => global.stage.paint_to_content(rect, scale,
+            global.stage.get_color_state(), Clutter.PaintFlag.NO_CURSORS);
+
+        const hidden = this._windows()
+            .filter(window => /claude/i.test(window.get_wm_class() ?? ''))
+            .map(window => window.get_compositor_private())
+            .filter(actor => actor);
+        if (this._noticeShown)
+            hidden.push(this._notice);
+        const shown = hidden.map(actor => actor.visible);
+        hidden.forEach(actor => actor.hide());
+        let screen;
+        try {
+            screen = draw();
+        } finally {
+            hidden.forEach((actor, index) => (actor.visible = shown[index]));
+        }
+        // The gap is a leftover on the wallpaper actor, so a fresh one is made from
+        // the same background, and only it is shown for this second draw. Without
+        // a wallpaper there is nothing to fill the gap with: the caller then
+        // blanks the chat window out itself.
+        let wallpaper = null;
+        let fresh = null;
+        try {
+            const current = Main.layoutManager._backgroundGroup.get_children()
+                .find(actor => actor.monitor === monitor.index);
+            fresh = new Meta.BackgroundActor({
+                meta_display: global.display,
+                monitor: monitor.index,
+                x: monitor.x,
+                y: monitor.y,
+                width: monitor.width,
+                height: monitor.height,
+            });
+            fresh.content.background = current.content.background;
+            Main.uiGroup.add_child(fresh);
+            global.window_group.hide();
+            wallpaper = draw();
+        } catch (error) {
+            console.error(`computer-use: no wallpaper to draw: ${error}`);
+        } finally {
+            global.window_group.show();
+            fresh?.destroy();
+        }
+        if (!wallpaper) {
+            reply('', '');
+            return;
+        }
+
+        const paths = [this._picturePath(), this._picturePath()];
+        const save = (content, path, done) => {
+            const stream = Gio.File.new_for_path(path)
+                .replace(null, false, Gio.FileCreateFlags.PRIVATE, null);
+            Shell.Screenshot.composite_to_stream(content.get_texture(), 0, 0,
+                monitor.width * scale, monitor.height * scale,
+                1, null, 0, 0, 1, stream, (_source, result) => {
+                    try {
+                        Shell.Screenshot.composite_to_stream_finish(result);
+                        stream.close(null);
+                        done();
+                    } catch (error) {
+                        invocation.return_error_literal(Gio.DBusError, Gio.DBusError.FAILED, `${error}`);
+                    }
+                });
+        };
+        save(screen, paths[0], () => save(wallpaper, paths[1], () => reply(...paths)));
+    }
+
+    _picturePath() {
+        return GLib.build_filenamev([GLib.get_user_runtime_dir(),
+            `computer-use-${GLib.uuid_string_random()}.png`]);
     }
 
     // the user's own mouse

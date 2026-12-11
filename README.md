@@ -21,8 +21,8 @@ Not affiliated with Anthropic.
 - Shows a second, orange cursor that glides to whatever is being pressed.
 - Moves the Claude desktop window to the top right corner a bit over half the screen height while working, and puts it back afterwards.
 - Shows a glowing orange notice with a red recording dot, just above the chat input, so it is clear the screen is in use. It is attached to the chat window and moves with it.
-- Blanks that window out of whole-screen screenshots and leaves it out of window lists, so only the app being worked on is seen.
-- Takes screenshots of the whole screen or of a single window. A window shot shows the whole window, even where the chat window covers it.
+- Never captures that window or the notice. A whole-screen screenshot shows the wallpaper and windows that lie under them, and a window screenshot shows the whole window even where the chat window covers it. The chat window is also left out of window lists, so only the app being worked on is seen.
+- Takes screenshots of the whole screen or of a single window.
 - Asks for screen permission once. You can revoke it at any time.
 
 ## Requirements

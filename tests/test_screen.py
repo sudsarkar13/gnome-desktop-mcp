@@ -169,6 +169,71 @@ class ScreenshotTests(unittest.TestCase):
         self.assertEqual(size, (1366, 768))
 
 
+def save_screen(width, height, gap):
+    """A PNG like the extension's screen picture: red, with a transparent gap."""
+    image = GdkPixbuf.Pixbuf.new(GdkPixbuf.Colorspace.RGB, True, 8, width, height)
+    image.fill(0xFF0000FF)
+    left, top, gap_width, gap_height = gap
+    image.new_subpixbuf(left, top, gap_width, gap_height).fill(0x00000000)
+    handle, path = tempfile.mkstemp(suffix=".png")
+    os.close(handle)
+    image.savev(path, "png", [], [])
+    return path
+
+
+@unittest.skipUnless(Gst.ElementFactory.find("pngenc"), "needs the GStreamer png encoder")
+class DrawnScreenTests(unittest.TestCase):
+    """The extension draws the screen without Claude and a wallpaper to fill the gap."""
+
+    def setUp(self):
+        self.desktop = active_desktop()
+        self.desktop.screen_size = (1366, 768)
+        self.desktop.sink = FakeSink(None)  # the stream must not be needed
+        self.files = []
+        self.asked = []
+        mock.patch.object(server, "shell", side_effect=self.fake_shell).start()
+        quiet_time()
+        self.addCleanup(mock.patch.stopall)
+
+    def fake_shell(self, method, signature=None, *args):
+        self.asked.append(method)
+        if method != "Screen":
+            return None
+        self.files = [save_screen(1366, 768, (100, 100, 200, 100)),
+                      save_picture(1366, 768, 0x0000FFFF)]
+        return tuple(self.files)
+
+    def test_the_wallpaper_shows_where_the_chat_window_was(self):
+        data, size = self.desktop.screenshot()
+        self.assertEqual(size, (1366, 768))
+        self.assertEqual(pixel(data, 200, 150), (0, 0, 255))
+        self.assertEqual(pixel(data, 50, 50), (255, 0, 0))
+        self.assertEqual(pixel(data, 400, 150), (255, 0, 0))
+        self.assertEqual(self.desktop.view, (0, 0, 1366, 768, 1366, 768))
+
+    def test_nothing_is_blanked_and_the_stream_is_not_used(self):
+        self.desktop.screenshot()
+        self.assertEqual(self.asked, ["Screen"])
+
+    def test_the_picture_files_are_deleted_after_reading(self):
+        self.desktop.screenshot()
+        self.assertEqual([os.path.exists(path) for path in self.files], [False, False])
+
+    def test_a_2x_screen_keeps_its_scale(self):
+        self.desktop.screen_size = (683, 384)
+        with mock.patch.object(server, "shell", return_value=(
+                save_screen(1366, 768, (0, 0, 10, 10)), save_picture(1366, 768, 0x0000FFFF))):
+            _, size = self.desktop.screenshot()
+        self.assertEqual(size, (1366, 768))
+        self.assertEqual(self.desktop.view, (0, 0, 683, 384, 1366, 768))
+
+    def test_an_extension_without_the_method_falls_back_to_blanking(self):
+        self.desktop.sink = FakeSink(make_frame(1366, 768, fill=255))
+        with mock.patch.object(server, "shell", return_value=None):
+            data, _ = self.desktop.screenshot()
+        self.assertEqual(pixel(data, 100, 100), WHITE)
+
+
 @unittest.skipUnless(Gst.ElementFactory.find("pngenc"), "needs the GStreamer png encoder")
 class HiddenAreaTests(unittest.TestCase):
     def setUp(self):
