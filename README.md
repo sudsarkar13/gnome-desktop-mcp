@@ -13,6 +13,8 @@ Not affiliated with Anthropic.
 
 ![Calculator being driven by the orange cursor, with the Claude window moved to the right](screenshots/working.png)
 
+*This is what you see: the owner's own desktop, which uses a customised Ubuntu theme. That is why there is an Apple icon in the top left corner. The Claude window stays visible to you, and its text is blurred here for privacy. It is never part of what Claude captures, as shown below.*
+
 ## What it does
 
 - Presses buttons, flips switches and fills text fields through accessibility, so your mouse and keyboard stay free.
@@ -90,19 +92,13 @@ To stop at any moment, use the stop button in the orange indicator on the top ba
 
 1. Claude starts a session. The Claude window moves to the top right corner to make room.
 
-   ![The Claude window before a session starts](screenshots/before.png)
-
 2. It opens the app and presses controls through accessibility. The orange cursor shows where, as in the picture at the top, and your own mouse stays where you left it.
 
-3. It takes a screenshot to check the result, then ends the session and puts the window back.
+3. It takes a screenshot to check the result, then ends the session and puts the window back. A screenshot of an app is the whole app window, focused, with nothing of the Claude window in it, even where that window sits on top.
 
-   ![Calculator showing the result, 6016](screenshots/result.png)
+   ![What Claude gets: only the Calculator window, showing the result 6016](screenshots/what-claude-sees.png)
 
-These were taken on a test desktop, with a plain window standing in for the Claude app.
-
-On a real desktop you get two pointers: the black one is yours, and the orange one is doing the work.
-
-<img src="screenshots/two-cursors.png" width="360" alt="Calculator with the user's black pointer on 7 and the orange cursor on the equals button">
+You get two pointers: the black one is yours, and the orange one is doing the work.
 
 ## Tools
 

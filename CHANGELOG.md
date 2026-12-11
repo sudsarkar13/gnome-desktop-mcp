@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.3.1 - 2026-12-12
+
+- The README pictures are now of a real desktop, with a picture of what Claude gets from a screenshot: only the app window, focused, without the Claude window.
+
 ## 0.3.0 - 2026-12-12
 
 - The chat window now shrinks to a bit over half the screen height in the top right corner while working.

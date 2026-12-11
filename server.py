@@ -749,7 +749,7 @@ def handle(desktop, message):
         return {
             "protocolVersion": params.get("protocolVersion", "2025-06-18"),
             "capabilities": {"tools": {}},
-            "serverInfo": {"name": "linux-desktop", "version": "0.3.0"},
+            "serverInfo": {"name": "linux-desktop", "version": "0.3.1"},
             "instructions": INSTRUCTIONS,
         }
     if method == "ping":
