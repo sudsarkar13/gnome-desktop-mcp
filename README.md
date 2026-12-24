@@ -6,6 +6,7 @@
 ![GNOME 50](https://img.shields.io/badge/GNOME-50-4A86CF?logo=gnome&logoColor=white)
 ![Wayland](https://img.shields.io/badge/display-Wayland-FFBC00?logo=wayland&logoColor=black)
 ![Python 3](https://img.shields.io/badge/Python-3-3776AB?logo=python&logoColor=white)
+[![M8ven Score](https://m8ven.ai/badge/mcp/sudsarkar13-gnome-desktop-mcp-damvvh?v=b82b5de34d8ca6aea4ad670a86c15e68)](https://m8ven.ai/mcp/sudsarkar13-gnome-desktop-mcp-damvvh?s=readme)
 
 Computer use for Claude on Linux. An MCP server that lets Claude see and control a GNOME Wayland desktop, with its own cursor so you can keep using your mouse.
 
