@@ -34,6 +34,7 @@ class PermissionTests(DesktopTestCase):
                 self.server("list_elements", app="Green")
         self.assertEqual(len(self.questions()), 1)
         self.assertIsNone(self.server("screenshot").find(GREEN))
+        self.answer("Allow")  # the mouse, not the app
         with self.assertRaisesRegex(ToolError, "no app the user allowed"):
             self.server("click", x=640, y=400)
         self.assertEqual(log(), [])
@@ -54,8 +55,8 @@ class PermissionTests(DesktopTestCase):
         for tool, arguments in (("type_text", {"text": "ls\n"}), ("press_key", {"keys": "Enter"})):
             with self.assertRaisesRegex(ToolError, "Typing in Terminal is not allowed"):
                 self.server(tool, **arguments)
-        self.assertEqual(self.questions(), ["Let Claude use Terminal? It can run commands. "
-                                            "Claude can click in it, but not type."])
+        self.assertEqual(self.questions()[0], "Let Claude use Terminal? It can run commands. "
+                                              "Claude can click in it, but not type.")
 
 
 class PictureTests(DesktopTestCase):

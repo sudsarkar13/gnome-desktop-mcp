@@ -21,7 +21,8 @@ Not affiliated with Anthropic.
 - Presses buttons, flips switches and fills text fields through accessibility, so your mouse and keyboard stay free.
 - Works in windows behind yours, minimized or on another workspace, without bringing them forward.
 - Shows a small live preview of such a window at the bottom left, with a second, orange cursor that glides to whatever is being pressed.
-- When it needs your real mouse or keyboard, waits until you stop using them, then moves the Claude desktop window to the top right corner. It puts the window back afterwards.
+- Asks before it uses your real mouse or keyboard, then waits until you stop using them. Meanwhile the Claude desktop window moves to the top right corner and other apps are minimized. Everything goes back to its place afterwards.
+- Stops when you press Esc while it has your mouse.
 - Shows a glowing orange notice with a red recording dot, just above the chat input, so it is clear the screen is in use. It is attached to the chat window and moves with it.
 - Never captures that window or the notice. A whole-screen screenshot shows the wallpaper and allowed apps that lie under them, and a window screenshot shows the whole window even where the chat window covers it. The chat window is also left out of window lists, so only the app being worked on is seen.
 - Takes screenshots of the whole screen or of a single window.
@@ -89,7 +90,7 @@ Run `/usr/bin/python3 ~/.local/share/claude-computer-use/server.py` as a stdio s
 
 Ask for something on your screen, such as "open Calculator and work out 128 times 47". The first time, GNOME asks you to share the screen.
 
-To stop at any moment, use the stop button in the orange indicator on the top bar.
+To stop at any moment, use the stop button in the orange indicator on the top bar. While your mouse and keyboard are in use, pressing Esc does the same.
 
 ## How it works
 
@@ -97,7 +98,7 @@ To stop at any moment, use the stop button in the orange indicator on the top ba
 
 2. It opens the app behind your windows and presses controls through accessibility. A preview at the bottom left shows the app and where the orange cursor is.
 
-3. If an app needs a real click or real typing, the chat window moves to the top right corner, the app comes to the front and your mouse is borrowed for a moment, as in the picture at the top.
+3. If an app needs a real click or real typing, you are asked first. Then the chat window moves to the top right corner, other apps are minimized, the app comes to the front and your mouse is borrowed for a moment, as in the picture at the top.
 
 4. It takes a screenshot to check the result, then ends the session and puts everything back. A screenshot of an app is the whole app window, with nothing of the Claude window in it, even where that window sits on top.
 

@@ -23,7 +23,7 @@ def active_desktop():
     desktop.node = 42
     desktop.view = (0, 0, 1000, 500, 500, 250)
     desktop.allowed = {"calc"}
-    desktop.keyboard_awake = True
+    desktop.keyboard_awake = desktop.may_take_over = True
     return desktop
 
 

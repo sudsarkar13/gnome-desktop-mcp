@@ -36,6 +36,9 @@ const IFACE = `
     </method>
     <method name="KeepFocus"/>
     <method name="TakeOver"/>
+    <method name="EscapeStops">
+      <arg type="b" direction="in" name="on"/>
+    </method>
     <method name="Raise">
       <arg type="u" direction="in" name="id"/>
     </method>
@@ -72,6 +75,7 @@ const MARGIN = 12;
 const INPUT_HEIGHT = 130;
 const NOTICE_GAP = 12;
 const NOTICE_TEXT = 'Claude is using your screen';
+const CONTROL_TEXT = 'Claude has your mouse. Press Esc to stop.';
 // padding around areas that are blanked out of screenshots
 const WINDOW_PAD = 6;
 const GLOW_PAD = 30;
@@ -104,6 +108,8 @@ export default class ComputerUseExtension extends Extension {
         this._shown = 0;
         this._signals = [];
         this._takenOver = false;
+        this._putAway = null;
+        this._escape = 0;
         this._watched = null;
         this._keep = null;
         this._watch = 0;
@@ -198,20 +204,46 @@ export default class ComputerUseExtension extends Extension {
                 this._giveFocusBack();
                 this._placeCard();
             }),
+            display.connect('accelerator-activated', (_display, action) => {
+                if (action === this._escape)
+                    this._sharing.forEach((_id, handle) => handle.stop());
+            }),
         ];
         this._followClaude();
         this._showNotice();
         invocation.return_value(null);
     }
 
-    // From here on your mouse and keyboard are used, so the chat window makes room.
+    // From here on your mouse and keyboard are used, so everything else makes room.
     TakeOver() {
+        if (this._takenOver)
+            return;
         this._takenOver = true;
         this._keep = null;
         this._showInCard(null);
         Main.overview.hide();
+        this._putWindowsAway();
         this._compactClaude();
         this._showCursor();
+        this._noticeText.text = CONTROL_TEXT;
+        this._placeNotice();
+        this.EscapeStops(true);
+    }
+
+    // Esc ends the session while your mouse and keyboard are used. It is let through
+    // for the moments the app itself needs an Esc.
+    EscapeStops(on) {
+        if (this._escape)
+            global.display.ungrab_accelerator(this._escape);
+        this._escape = 0;
+        if (!on || !this._takenOver)
+            return;
+        const {display} = global;
+        this._escape = display.grab_accelerator('Escape', Meta.KeyBindingFlags.NONE);
+        if (this._escape) {
+            Main.wm.allowKeybinding(Meta.external_binding_name_for_action(this._escape),
+                Shell.ActionMode.ALL);
+        }
     }
 
     End() {
@@ -221,11 +253,13 @@ export default class ComputerUseExtension extends Extension {
         this._signals.forEach(id => global.display.disconnect(id));
         this._signals = [];
         this._takenOver = false;
+        this.EscapeStops(false);
         this._keep = null;
         this._showInCard(null);
         this._cursor.hide();
         this._hideNotice();
         this._restoreClaude();
+        this._bringWindowsBack();
         this._unfollowClaude();
     }
 
@@ -464,6 +498,8 @@ export default class ComputerUseExtension extends Extension {
 
     // Points at a spot on the screen. In a window behind others the card shows it.
     Point(id, x, y, pressed) {
+        if (this._takenOver)
+            this.Raise(id);
         this.Watch(id);
         if (this._inCard()) {
             const {scale, frame} = this._cardView;
@@ -544,12 +580,12 @@ export default class ComputerUseExtension extends Extension {
             y_align: Clutter.ActorAlign.CENTER,
         });
         const row = new St.BoxLayout({style_class: 'computer-use-notice'});
-        row.add_child(this._dot);
-        row.add_child(new St.Label({
-            text: NOTICE_TEXT,
+        this._noticeText = new St.Label({
             style_class: 'computer-use-text',
             y_align: Clutter.ActorAlign.CENTER,
-        }));
+        });
+        row.add_child(this._dot);
+        row.add_child(this._noticeText);
         this._notice.add_child(this._glow);
         this._notice.add_child(row);
         this._notice.connect('notify::mapped', () => this._pulseNotice());
@@ -681,6 +717,7 @@ export default class ComputerUseExtension extends Extension {
 
     _showNotice() {
         this._noticeShown = true;
+        this._noticeText.text = NOTICE_TEXT;
         this._notice.show();
         this._placeNotice();
         this._notice.opacity = 0;
@@ -785,6 +822,32 @@ export default class ComputerUseExtension extends Extension {
         const [, ...moves] = this._followed;
         moves.forEach(id => window.disconnect(id));
         window.get_compositor_private().disconnect(this._shown);
+    }
+
+    // Windows of apps you did not allow are minimized, so they are neither seen nor in
+    // the way.
+    _putWindowsAway() {
+        const windows = this._windows();
+        this._putAway = {
+            focus: global.display.focus_window,
+            windows,
+            minimized: windows.filter(w => this._isPrivate(w) && !this._isClaude(w) &&
+                !w.minimized && w.can_minimize()),
+        };
+        this._putAway.minimized.forEach(window => window.minimize());
+    }
+
+    _bringWindowsBack() {
+        const away = this._putAway;
+        this._putAway = null;
+        if (!away)
+            return;
+        const open = this._windows();
+        away.minimized.filter(w => open.includes(w)).forEach(window => window.unminimize());
+        // back in the order they were in, bottom to top
+        away.windows.filter(w => open.includes(w) && !w.minimized).forEach(window => window.raise());
+        if (open.includes(away.focus))
+            away.focus.activate(global.get_current_time());
     }
 
     _compactClaude() {

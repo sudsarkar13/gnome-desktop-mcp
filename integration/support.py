@@ -144,6 +144,22 @@ def extension(code):
     return evaluate("(it => " + code + ")(Main.extensionManager.lookup('computer-use@local').stateObj)")
 
 
+KEYBOARD = """
+    const {Clutter} = imports.gi;
+    globalThis.keyboard ??= Clutter.get_default_backend().get_default_seat()
+        .create_virtual_device(Clutter.InputDeviceType.KEYBOARD_DEVICE);
+    const tap = key => [1, 0].forEach(state =>
+        globalThis.keyboard.notify_keyval(GLib.get_monotonic_time(), key, state));
+"""
+
+
+def press_escape():
+    """The user's own Esc key. A new keyboard loses its first key, so another goes first."""
+    evaluate(KEYBOARD + "tap(Clutter.KEY_Shift_L); 0")
+    time.sleep(0.3)
+    evaluate(KEYBOARD + "tap(Clutter.KEY_Escape); 0")
+
+
 def stop_sharing():
     """Press the stop button in the top bar."""
     evaluate("Main.panel.statusArea.screenSharing._stopSharing(); 0")

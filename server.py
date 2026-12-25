@@ -44,7 +44,7 @@ STORE_PATH = "/org/freedesktop/impl/portal/PermissionStore"
 NOTIFICATIONS = "org.freedesktop.Notifications"
 NOTIFICATIONS_PATH = "/org/freedesktop/Notifications"
 
-VERSION = "0.6.0"
+VERSION = "0.7.0"
 # held on the session bus while a session runs, so only one chat uses the desktop
 LOCK = "local.ComputerUse.Session"
 
@@ -383,6 +383,7 @@ class Desktop:
         self.elements = []
         self.allowed = set()  # apps the user allowed in this chat
         self.denied = set()
+        self.may_take_over = None  # the user's answer about the real mouse and keyboard
         self.stopped_by_user = False
         self.locked = False
         self.keyboard_awake = False
@@ -521,6 +522,7 @@ class Desktop:
     def _closed(self):
         """GNOME closed the session, which happens when the user stops it."""
         self.stopped_by_user = True
+        self.may_take_over = None
         self._teardown()
 
     def _teardown(self):
@@ -770,8 +772,20 @@ class Desktop:
         self.last_input = time.monotonic()
         time.sleep(0.02)
 
+    def _ask_for_control(self):
+        if self.may_take_over is None:
+            self.may_take_over = ask(
+                "Let Claude use your mouse and keyboard?",
+                "Your other windows are put away until it is done. Press Esc to stop it.")
+        if self.may_take_over is None:
+            raise DesktopError("The user has not answered whether you may use the mouse and keyboard.")
+        if not self.may_take_over:
+            raise DesktopError("The user does not want their mouse and keyboard used. Work with "
+                               "open_app, list_elements, press and set_text only.")
+
     def _take_over(self):
         """Wait until the user's hands are off the mouse and keyboard, then use them."""
+        self._ask_for_control()
         deadline = time.monotonic() + USER_WAIT
         while True:
             self._require()
@@ -955,6 +969,9 @@ class Desktop:
         self._check_focus()  # the user may have switched windows meanwhile
         self._wake_keyboard()
         held = []
+        escape = KEYS["escape"] in keysyms  # the user's stops the session, this one must not
+        if escape:
+            shell("EscapeStops", "(b)", False)
         try:
             for keysym in keysyms:
                 self._key(keysym, True)
@@ -962,6 +979,9 @@ class Desktop:
         finally:
             for keysym in reversed(held):
                 self._key(keysym, False)
+            if escape:
+                time.sleep(0.2)
+                shell("EscapeStops", "(b)", True)
 
 
 INSTRUCTIONS = """\
@@ -973,8 +993,9 @@ press or set_text, and screenshot with a window id. These work in windows behind
 the user's own and never bring them forward. The user keeps working and sees a
 small preview with a separate cursor. click, drag, scroll, type_text and
 press_key take over the real mouse or keyboard and bring the app to the front, so
-use them only when an app offers no controls. They wait while the user is typing
-or moving the mouse.
+use them only when an app offers no controls. The first one asks the user, and
+puts the windows of other apps away until stop_session. They wait while the user
+is typing or moving the mouse. The user can press Esc to stop you at any time.
 
 screenshot shows the whole screen, or one window when given an id from
 list_windows. Coordinates are pixels in the latest screenshot. Check the result
@@ -1001,7 +1022,7 @@ XY = {"x": {"type": "integer"}, "y": {"type": "integer"}}
 ELEMENT = {"element": {"type": "integer", "description": "Number from list_elements"}}
 
 
-def tool(name, description, properties=None, required=None, read_only=False):
+def tool(name, description, annotations, properties=None, required=None):
     return {
         "name": name,
         "description": description,
@@ -1011,43 +1032,60 @@ def tool(name, description, properties=None, required=None, read_only=False):
             "required": required if required is not None else list(properties or {}),
             "additionalProperties": False,
         },
-        "annotations": {"readOnlyHint": read_only},
+        "annotations": annotations,
     }
 
 
+# Destructive: it can change or delete something in an app, depending on what it hits.
+# Open world: it reads or reaches any app, and through a browser any website.
 TOOLS = [
     tool("start_session",
          "Start seeing and controlling the screen. The first time, GNOME asks the user "
-         "for permission and waits up to 2 minutes."),
-    tool("open_app", "Open an installed app by name.", {"name": {"type": "string"}}),
-    tool("list_windows", "List open windows and their ids.", read_only=True),
+         "for permission and waits up to 2 minutes.",
+         {"readOnlyHint": False, "destructiveHint": False, "idempotentHint": True, "openWorldHint": False}),
+    tool("open_app", "Open an installed app by name.",
+         {"readOnlyHint": False, "destructiveHint": False, "idempotentHint": False, "openWorldHint": True},
+         {"name": {"type": "string"}}),
+    tool("list_windows", "List open windows and their ids.",
+         {"readOnlyHint": True, "destructiveHint": False, "idempotentHint": True, "openWorldHint": True}),
     tool("screenshot", "Capture the whole screen, or just one window.",
-         {"window": {"type": "integer", "description": "Id from list_windows"}},
-         [], read_only=True),
+         {"readOnlyHint": True, "destructiveHint": False, "idempotentHint": True, "openWorldHint": True},
+         {"window": {"type": "integer", "description": "Id from list_windows"}}, []),
     tool("list_elements",
          "List the buttons, switches and fields an app offers.",
-         {"app": {"type": "string", "description": "Part of the app name or window title"}},
-         read_only=True),
-    tool("press", "Press a control without using the user's mouse.", ELEMENT),
+         {"readOnlyHint": True, "destructiveHint": False, "idempotentHint": True, "openWorldHint": True},
+         {"app": {"type": "string", "description": "Part of the app name or window title"}}),
+    tool("press", "Press a control without using the user's mouse.",
+         {"readOnlyHint": False, "destructiveHint": True, "idempotentHint": False, "openWorldHint": True},
+         ELEMENT),
     tool("set_text", "Replace the text in a field without using the user's keyboard.",
+         {"readOnlyHint": False, "destructiveHint": True, "idempotentHint": True, "openWorldHint": True},
          {**ELEMENT, "text": {"type": "string", "maxLength": MAX_TEXT}}),
     tool("click", "Click a point in the latest screenshot with the user's real mouse.",
+         {"readOnlyHint": False, "destructiveHint": True, "idempotentHint": False, "openWorldHint": True},
          {**XY, "button": {"type": "string", "enum": list(BUTTONS)},
           "count": {"type": "integer", "minimum": 1, "maximum": 3,
                     "description": "2 for a double click"}},
          ["x", "y"]),
-    tool("move_mouse", "Move the user's real mouse without clicking.", XY),
+    tool("move_mouse", "Move the user's real mouse without clicking.",
+         {"readOnlyHint": False, "destructiveHint": False, "idempotentHint": True, "openWorldHint": True},
+         XY),
     tool("drag", "Drag with the left button from one point to another.",
+         {"readOnlyHint": False, "destructiveHint": True, "idempotentHint": False, "openWorldHint": True},
          {k: {"type": "integer"} for k in ("from_x", "from_y", "to_x", "to_y")}),
     tool("scroll", "Scroll the mouse wheel at a point.",
+         {"readOnlyHint": False, "destructiveHint": False, "idempotentHint": False, "openWorldHint": True},
          {**XY, "direction": {"type": "string", "enum": ["up", "down", "left", "right"]},
           "amount": {"type": "integer", "minimum": 1, "maximum": 20}},
          ["x", "y", "direction"]),
     tool("type_text", "Type text into whatever has keyboard focus.",
+         {"readOnlyHint": False, "destructiveHint": True, "idempotentHint": False, "openWorldHint": True},
          {"text": {"type": "string", "maxLength": MAX_TEXT}}),
     tool("press_key", "Press a key or shortcut, such as 'Enter' or 'ctrl+c'.",
+         {"readOnlyHint": False, "destructiveHint": True, "idempotentHint": False, "openWorldHint": True},
          {"keys": {"type": "string"}}),
-    tool("stop_session", "Stop sharing the screen and release control."),
+    tool("stop_session", "Stop sharing the screen and release control.",
+         {"readOnlyHint": False, "destructiveHint": False, "idempotentHint": True, "openWorldHint": False}),
 ]
 
 

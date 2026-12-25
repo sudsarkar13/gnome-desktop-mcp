@@ -1,5 +1,17 @@
 # Changelog
 
+## 0.7.0 - 2026-12-25
+
+Using your mouse and keyboard
+
+- You are asked before your real mouse or keyboard is used for the first time in a chat. If you say no, everything that works in the background still does.
+- Windows of apps you haven't allowed are minimized during that time. Afterwards every window goes back to where it was, in the same order and with the same one in use.
+- Press Esc to stop at any moment. The notice in the chat window says so. After that, a new session and the mouse both need a new yes.
+
+Tools
+
+- Every tool now says whether it only reads, can change or delete something, can be repeated safely, and reaches beyond the desktop (`readOnlyHint`, `destructiveHint`, `idempotentHint` and `openWorldHint`), so apps can warn you before it runs.
+
 ## 0.6.0 - 2026-12-25
 
 Working in the background

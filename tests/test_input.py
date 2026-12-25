@@ -229,6 +229,35 @@ class TakeOverTests(InputTestCase):
         self.desktop.type_text("a")
         self.assertEqual(self.shell_calls.count(("TakeOver", ())), 1)
 
+    def test_the_user_is_asked_once(self):
+        self.desktop.may_take_over = None
+        with mock.patch.object(server, "ask", return_value=True) as ask:
+            self.desktop.click(100, 50)
+            self.desktop.type_text("a")
+        ask.assert_called_once()
+
+    def test_a_refusal_sticks_and_nothing_happens(self):
+        self.desktop.may_take_over = None
+        with mock.patch.object(server, "ask", return_value=False) as ask:
+            for act in (lambda: self.desktop.click(100, 50), lambda: self.desktop.press_key("a")):
+                with self.assertRaisesRegex(DesktopError, "does not want"):
+                    act()
+        ask.assert_called_once()
+        self.notify.assert_not_called()
+        self.assertNotIn(("TakeOver", ()), self.shell_calls)
+
+    def test_no_answer_can_be_asked_again(self):
+        self.desktop.may_take_over = None
+        with mock.patch.object(server, "ask", return_value=None) as ask:
+            for _ in range(2):
+                with self.assertRaisesRegex(DesktopError, "has not answered"):
+                    self.desktop.click(100, 50)
+        self.assertEqual(ask.call_count, 2)
+
+    def test_stopping_takes_the_permission_back(self):
+        self.desktop._closed()
+        self.assertIsNone(self.desktop.may_take_over)
+
     def test_waits_while_the_user_is_busy(self):
         self.idle.side_effect = [0.1, 0.0, 0.3, 1.5]
         self.desktop.click(100, 50)
@@ -354,6 +383,12 @@ class KeyboardTests(InputTestCase):
         ctrl, shift, t = KEYS["ctrl"], KEYS["shift"], ord("t")
         self.assertEqual(self.sent(KEY), [(ctrl, 1), (shift, 1), (t, 1),
                                           (t, 0), (shift, 0), (ctrl, 0)])
+
+    def test_its_own_escape_does_not_stop_the_session(self):
+        self.desktop.press_key("Escape")
+        self.desktop.press_key("a")
+        switched = [args for name, args in self.shell_calls if name == "EscapeStops"]
+        self.assertEqual(switched, [(False,), (True,)])
 
     def test_held_keys_are_released_if_a_press_fails(self):
         with mock.patch.object(self.desktop, "_key", side_effect=[None, RuntimeError("boom"), None]) as key:

@@ -1,7 +1,8 @@
 import time
 
 from support import (
-    DesktopTestCase, ToolError, evaluate, extension, find_window, in_front, use_window, wait_for)
+    KEYBOARD, DesktopTestCase, ToolError, evaluate, extension, find_window, in_front, press_escape,
+    use_window, wait_for)
 
 GREEN, BLUE, RED = "#00ff00", "#0000ff", "#ff0000"
 
@@ -91,35 +92,89 @@ class WorkingBehindTests(BackgroundTestCase):
 
 
 class TakingOverTests(BackgroundTestCase):
+    QUESTION = "Let Claude use your mouse and keyboard?"
+
     def click(self):
         window = self.server.windows()["test.green"]
-        width, height = self.server("screenshot", window=window).size
-        self.server("click", x=width // 2, y=height // 2)
+        width, _ = self.server("screenshot", window=window).size
+        self.server("click", x=width // 2, y=150)
 
-    def test_a_click_brings_the_app_forward(self):
-        before = place("Claude")
+    def layout(self):
+        """Every window with its place, bottom to top, and the one with the keyboard."""
+        return evaluate("""global.get_window_actors().map(({meta_window: w}) => {
+            const {x, y, width, height} = w.get_frame_rect();
+            return [w.title, w.minimized, x, y, width, height];
+        })"""), in_front()
+
+    def test_everything_makes_room_and_comes_back(self):
+        self.window("test.grey", "Minimized")
+        evaluate(f"{find_window('Minimized')}.minimize(); 0")
+        self.window("test.pink", "Pink")
+        use_window("Blue")
+        before = self.layout()
         self.click()
         wait_for(lambda: self.app() == ["pressed"])
         self.assertEqual(in_front(), "Green")
         self.assertFalse(self.card())
-        self.assertNotEqual(place("Claude"), before)
+        away = {title: minimized for title, minimized, *_ in self.layout()[0]}
+        self.assertEqual(away, {"Green": False, "Claude": False, "Blue": True, "Pink": True, "Minimized": True})
+        self.assertNotEqual(place("Claude"), [row[2:] for row in before[0] if row[0] == "Claude"][0])
         self.server("stop_session")
-        wait_for(lambda: place("Claude") == before)
+        time.sleep(1.5)
+        self.assertEqual(self.layout(), before)
+        self.assertEqual(len([q for q in self.questions() if q.startswith(self.QUESTION)]), 1)
+
+    def test_a_refusal_leaves_everything_alone(self):
+        self.server("list_elements", app="Green")
+        before = self.layout()
+        self.answer("Don't allow")
+        for _ in range(2):
+            with self.assertRaisesRegex(ToolError, "does not want their mouse"):
+                self.click()
+        self.assertEqual(self.layout(), before)
+        self.server("press", element=self.server.element("Green", "Go"))
+        wait_for(lambda: self.app() == ["pressed"])
+        self.assertEqual(len(self.questions()), 2)
+
+    def test_escape_stops_it(self):
+        before = self.layout()
+        self.click()
+        press_escape()
+        time.sleep(1.5)
+        self.assertEqual(self.layout(), before)
+        with self.assertRaisesRegex(ToolError, "may have stopped sharing"):
+            self.server("click", x=5, y=5)
+        # and it belongs to the apps again
+        press_escape()
+        wait_for(lambda: "key Escape" in self.user())
+
+    def test_escape_does_nothing_special_in_the_background(self):
+        self.server("list_elements", app="Green")
+        press_escape()
+        wait_for(lambda: "key Escape" in self.user())
+        self.server("list_windows")
+
+    def test_the_apps_own_escape_reaches_it(self):
+        self.click()
+        self.server("press_key", keys="Escape")
+        wait_for(lambda: "key Escape" in self.app())
+        self.server("list_windows")
+        press_escape()
+        time.sleep(1)
+        with self.assertRaisesRegex(ToolError, "may have stopped sharing"):
+            self.server("list_windows")
 
     def test_a_click_waits_for_the_user(self):
-        self.addCleanup(evaluate, "GLib.source_remove(globalThis.typing); 0")
-        evaluate("""
-            const {Clutter} = imports.gi;
-            const keyboard = Clutter.get_default_backend().get_default_seat()
-                .create_virtual_device(Clutter.InputDeviceType.KEYBOARD_DEVICE);
-            globalThis.typing = GLib.timeout_add(0, 300, () => {
-                keyboard.notify_keyval(GLib.get_monotonic_time(), Clutter.KEY_Shift_L, 1);
-                keyboard.notify_keyval(GLib.get_monotonic_time(), Clutter.KEY_Shift_L, 0);
-                return true;
-            }); 0""")
         window = self.server.windows()["test.green"]
         self.server("screenshot", window=window)
-        self.server.send("click", x=350, y=250)
+        self.addCleanup(evaluate, "GLib.source_remove(globalThis.typing); 0")
+        evaluate(KEYBOARD + """
+            globalThis.typing = GLib.timeout_add(0, 300, () => {
+                tap(Clutter.KEY_Shift_L);
+                return true;
+            }); 0""")
+        time.sleep(1)
+        self.server.send("click", x=350, y=150)
         with self.assertRaises(TimeoutError):
             self.server.receive(4)
         self.assertEqual(in_front(), "Blue")

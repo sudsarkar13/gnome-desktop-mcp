@@ -134,6 +134,18 @@ class ToolDefinitionTests(unittest.TestCase):
             tool = next(tool for tool in server.TOOLS if tool["name"] == name)
             self.assertEqual(tool["inputSchema"]["properties"]["text"]["maxLength"], server.MAX_TEXT)
 
+    def test_every_tool_sets_all_four_hints(self):
+        for tool in server.TOOLS:
+            with self.subTest(tool=tool["name"]):
+                hints = tool["annotations"]
+                self.assertEqual(set(hints), {"readOnlyHint", "destructiveHint", "idempotentHint", "openWorldHint"})
+                self.assertTrue(all(type(value) is bool for value in hints.values()))
+                self.assertFalse(hints["readOnlyHint"] and hints["destructiveHint"])
+
+    def test_tools_that_can_change_things_in_an_app_are_marked(self):
+        destructive = {tool["name"] for tool in server.TOOLS if tool["annotations"]["destructiveHint"]}
+        self.assertEqual(destructive, {"press", "set_text", "click", "drag", "type_text", "press_key"})
+
     def test_every_tool_reaches_its_method(self):
         for tool in server.TOOLS:
             name = tool["name"]
