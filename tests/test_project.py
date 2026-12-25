@@ -26,6 +26,9 @@ class ExtensionContractTests(unittest.TestCase):
         called = set(re.findall(r'\bshell\("(\w+)"', read("server.py")))
         self.assertEqual(called, set(extension_methods()))
 
+    def test_versions_agree(self):
+        self.assertEqual(json.loads(read("extension/metadata.json"))["version-name"], server.VERSION)
+
     def test_argument_types_match_the_calls(self):
         sent = dict(re.findall(r'\bshell\("(\w+)", "\((\w+)\)"', read("server.py")))
         exported = {name: types for name, types in extension_methods().items() if types}
@@ -45,8 +48,9 @@ class ExtensionContractTests(unittest.TestCase):
 
     def test_windows_carry_the_fields_the_server_reads(self):
         source = read("extension/extension.js")
-        listing = source[source.index("    Windows()"):source.index("    Raise(")]
-        for field in ("id", "pid", "app", "title", "x", "y", "width", "height"):
+        listing = source[source.index("    Windows()"):source.index("    Allow(")] \
+            + source[source.index("    _app(window)"):source.index("    _isClaude(")]
+        for field in ("id", "pid", "app", "name", "title", "showing", "x", "y", "width", "height"):
             with self.subTest(field=field):
                 self.assertRegex(listing, rf"\b{field}\b")
 

@@ -1,0 +1,184 @@
+import base64
+import json
+import os
+import select
+import shutil
+import subprocess
+import sys
+import time
+import unittest
+from pathlib import Path
+
+import gi
+
+gi.require_version("GdkPixbuf", "2.0")
+from gi.repository import GdkPixbuf, Gio, GLib  # noqa: E402
+
+HERE = Path(__file__).resolve().parent
+FOLDER = Path(os.environ["TEST_SESSION"])
+
+
+class ToolError(Exception):
+    pass
+
+
+class Server:
+    """The real server, driven over stdin and stdout like a client does."""
+
+    def __init__(self):
+        script = Path(os.environ["HOME"], "server.py")
+        shutil.copy(HERE.parent / "server.py", script)
+        self.process = subprocess.Popen([sys.executable, str(script)], stdin=subprocess.PIPE,
+                                        stdout=subprocess.PIPE, bufsize=0)
+        self.number = 0
+        self.pending = b""
+
+    def send(self, tool, /, **arguments):
+        self.number += 1
+        message = {"jsonrpc": "2.0", "id": self.number, "method": "tools/call",
+                   "params": {"name": tool, "arguments": arguments}}
+        self.process.stdin.write(json.dumps(message).encode() + b"\n")
+
+    def receive(self, timeout=12):
+        end = time.monotonic() + timeout
+        while b"\n" not in self.pending:
+            if not select.select([self.process.stdout], [], [], max(0, end - time.monotonic()))[0]:
+                raise TimeoutError("no answer from the server")
+            self.pending += os.read(self.process.stdout.fileno(), 1 << 20)
+        line, self.pending = self.pending.split(b"\n", 1)
+        result = json.loads(line)["result"]
+        text = result["content"][-1]["text"]
+        if result.get("isError"):
+            raise ToolError(text)
+        if result["content"][0]["type"] == "image":
+            return Picture(result["content"][0]["data"])
+        return text
+
+    def __call__(self, tool, /, **arguments):
+        self.send(tool, **arguments)
+        return self.receive()
+
+    def windows(self):
+        """Window ids by app name."""
+        lines = [line.split(" ", 1) for line in self("list_windows").splitlines()]
+        return {rest.split(":")[0]: int(number) for number, rest in lines}
+
+    def element(self, app, name):
+        for line in self("list_elements", app=app).splitlines():
+            number, rest = line.split(" ", 1)
+            if repr(name) in rest:
+                return int(number)
+        raise AssertionError(f"{app} has no control named {name}")
+
+    def close(self):
+        self.process.stdin.close()
+        try:
+            self.process.wait(5)
+        except subprocess.TimeoutExpired:  # still waiting for an answer
+            self.process.kill()
+            self.process.wait()
+        self.process.stdout.close()
+
+
+class Picture:
+    def __init__(self, data):
+        loader = GdkPixbuf.PixbufLoader()
+        loader.write(base64.b64decode(data))
+        loader.close()
+        self.image = loader.get_pixbuf()
+        self.size = (self.image.get_width(), self.image.get_height())
+        self.data = self.image.get_pixels()
+
+    def pixel(self, x, y):
+        start = y * self.image.get_rowstride() + x * self.image.get_n_channels()
+        return "#%02x%02x%02x" % tuple(self.data[start:start + 3])
+
+    def find(self, colour):
+        """The middle of an area of this colour, or None."""
+        spots = [(x, y) for y in range(0, self.size[1], 6) for x in range(0, self.size[0], 6)
+                 if self.pixel(x, y) == colour]
+        return spots[len(spots) // 2] if spots else None
+
+
+def shell(method, signature=None, *args):
+    """Call the extension as some other program would."""
+    return Gio.bus_get_sync(Gio.BusType.SESSION, None).call_sync(
+        "org.gnome.Shell", "/local/ComputerUse", "local.ComputerUse", method,
+        GLib.Variant(signature, args) if signature else None, None,
+        Gio.DBusCallFlags.NONE, 5000, None).unpack()
+
+
+def evaluate(code):
+    """Run code inside GNOME Shell."""
+    done, reply = Gio.bus_get_sync(Gio.BusType.SESSION, None).call_sync(
+        "org.gnome.Shell", "/org/gnome/Shell", "org.gnome.Shell", "Eval",
+        GLib.Variant("(s)", (code,)), None, Gio.DBusCallFlags.NONE, 5000, None).unpack()
+    if not done:
+        raise AssertionError(reply)
+    return json.loads(reply) if reply else None
+
+
+def find_window(title):
+    return f"global.get_window_actors().map(a => a.meta_window).find(w => w.title === {json.dumps(title)})"
+
+
+def use_window(title):
+    """What a person does by clicking on a window."""
+    evaluate(f"Main.activateWindow({find_window(title)}); 0")
+    time.sleep(0.5)
+
+
+def stop_sharing():
+    """Press the stop button in the top bar."""
+    evaluate("Main.panel.statusArea.screenSharing._stopSharing(); 0")
+    time.sleep(1)
+
+
+def wait_for(check, timeout=10):
+    end = time.monotonic() + timeout
+    while time.monotonic() < end:
+        found = check()
+        if found:
+            return found
+        time.sleep(0.1)
+    raise AssertionError("it did not happen in time")
+
+
+class DesktopTestCase(unittest.TestCase):
+    """Gives each test its own server and a person answering "Allow"."""
+
+    def setUp(self):
+        for name in ("questions", "answer"):
+            (FOLDER / name).unlink(missing_ok=True)
+        self.answer("Allow")
+        self.programs = []
+        self.run_program(HERE / "user.py")
+        self.server = Server()
+
+    def tearDown(self):
+        self.server.close()
+        for program in self.programs:
+            program.kill()
+            program.wait()
+        errors = [line for line in (FOLDER / "logs/shell").read_text().splitlines()
+                  if "JS ERROR" in line and "computer-use" in line]
+        self.assertEqual(errors, [])
+
+    def run_program(self, script, *arguments):
+        program = subprocess.Popen([sys.executable, str(script), *arguments], stdout=subprocess.DEVNULL)
+        self.programs.append(program)
+        return program
+
+    def window(self, app_id, title, width=400, height=300, colour="#808080"):
+        log = FOLDER / app_id
+        log.unlink(missing_ok=True)
+        program = self.run_program(HERE / "fake_window.py", app_id, title, str(width), str(height), colour)
+        time.sleep(1.5)
+        return program, lambda: log.read_text().splitlines() if log.exists() else []
+
+    def answer(self, text):
+        (FOLDER / "answer").write_text(text)
+
+    def questions(self):
+        file = FOLDER / "questions"
+        return file.read_text().splitlines() if file.exists() else []

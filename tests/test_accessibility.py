@@ -6,7 +6,7 @@ from unittest import mock
 import server
 from server import DesktopError
 
-from .helpers import Atspi, FakeNode, active_desktop, quiet_time
+from .helpers import Atspi, FakeNode, active_desktop, open_window, quiet_time
 
 SHOWING = Atspi.StateType.SHOWING
 CHECKED = Atspi.StateType.CHECKED
@@ -81,6 +81,8 @@ class LabelTests(unittest.TestCase):
 class ListElementsTests(unittest.TestCase):
     def setUp(self):
         self.desktop = active_desktop()
+        mock.patch.object(server, "windows", return_value=[open_window()]).start()
+        self.addCleanup(mock.patch.stopall)
 
     def listing(self, *controls):
         with desktop_with(app("calc", window("Calculator", *controls))):
@@ -135,6 +137,7 @@ class PressAndTypeTests(unittest.TestCase):
         self.desktop.elements = [self.node]
         self.atspi = mock.patch.object(server, "Atspi").start()
         self.cursor = mock.patch.object(self.desktop, "_show_cursor_on").start()
+        mock.patch.object(self.desktop, "_identify", return_value=("calc", "Calculator")).start()
         self.addCleanup(mock.patch.stopall)
 
     def test_press_moves_the_cursor_then_presses(self):
@@ -224,6 +227,8 @@ class OpenAppTests(unittest.TestCase):
     def setUp(self):
         self.desktop = active_desktop()
         self.gio = mock.patch.object(server, "Gio").start()
+        self.asked = mock.patch.object(server, "ask", return_value=True).start()
+        mock.patch.object(server, "shell").start()
         quiet_time()
         self.addCleanup(mock.patch.stopall)
 
@@ -232,6 +237,7 @@ class OpenAppTests(unittest.TestCase):
         for name in names:
             entry = mock.Mock()
             entry.get_name.return_value = name
+            entry.get_id.return_value = f"test.{name}.desktop"
             entry.should_show.return_value = True
             found.append(entry)
         self.gio.AppInfo.get_all.return_value = found
@@ -259,6 +265,17 @@ class OpenAppTests(unittest.TestCase):
         self.apps("Files")
         with self.assertRaisesRegex(DesktopError, "No installed app"):
             self.desktop.open_app("nothing")
+
+    def test_the_user_is_asked_before_it_opens(self):
+        (files,) = self.apps("Files")
+        self.asked.return_value = False
+        with self.assertRaisesRegex(DesktopError, "did not allow Files"):
+            self.desktop.open_app("files")
+        files.launch.assert_not_called()
+        self.asked.return_value = True
+        self.desktop.denied.clear()
+        self.desktop.open_app("files")
+        self.assertIn("test.Files", self.desktop.allowed)
 
     def test_claude_is_off_limits(self):
         (claude,) = self.apps("Claude")

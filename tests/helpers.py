@@ -22,7 +22,15 @@ def active_desktop():
     desktop.session = "/session"
     desktop.node = 42
     desktop.view = (0, 0, 1000, 500, 500, 250)
+    desktop.allowed = {"calc"}
+    desktop.keyboard_awake = True
     return desktop
+
+
+def open_window(number=1, app="calc", title="Calculator", x=0, y=0, width=1000, height=500, **more):
+    """A window the way the extension lists it."""
+    return {"id": number, "pid": number, "app": app, "name": app.title(), "title": title,
+            "showing": True, "x": x, "y": y, "width": width, "height": height, **more}
 
 
 def quiet_time():
@@ -61,6 +69,9 @@ class FakeNode:
 
     def get_name(self):
         return self.name
+
+    def get_process_id(self):
+        return 1
 
     def get_description(self):
         return self.description

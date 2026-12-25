@@ -13,7 +13,7 @@ from gi.repository import GdkPixbuf, Gst
 import server
 from server import DesktopError
 
-from .helpers import active_desktop, quiet_time
+from .helpers import active_desktop, open_window, quiet_time
 
 
 def make_frame(width, height, fill=0):
@@ -66,15 +66,15 @@ def save_picture(width, height, fill):
 class ListWindowsTests(unittest.TestCase):
     def test_claude_and_system_windows_are_left_out(self):
         listing = [
-            {"id": 1, "app": "gnome-calculator", "title": "Calculator", "width": 300, "height": 400},
-            {"id": 2, "app": "Claude", "title": "Claude", "width": 440, "height": 500},
-            {"id": 3, "app": "gnome-shell", "title": "Screen Sharing", "width": 200, "height": 100},
-            {"id": 4, "app": None, "title": "No class", "width": 50, "height": 50},
+            open_window(1, "calc", "Calculator", width=300, height=400),
+            open_window(2, "Claude", "Claude", width=440, height=500),
+            open_window(3, "gnome-shell", "Screen Sharing", width=200, height=100),
+            open_window(4, "bank", "My balance", width=50, height=50),
         ]
         with mock.patch.object(server, "windows", return_value=listing):
             text = active_desktop().list_windows()
-        self.assertEqual(text.splitlines(), ["1 gnome-calculator: 'Calculator' 300x400",
-                                             "4 None: 'No class' 50x50"])
+        self.assertEqual(text.splitlines(), ["1 Calc: 'Calculator' 300x400",
+                                             "4 Bank: (the user has not been asked yet) 50x50"])
 
 
 @unittest.skipUnless(Gst.ElementFactory.find("pngenc"), "needs the GStreamer png encoder")
@@ -88,9 +88,9 @@ class ScreenshotTests(unittest.TestCase):
         self.captured = []
         self.shell = mock.patch.object(server, "shell", side_effect=self.fake_shell).start()
         self.windows = mock.patch.object(server, "windows", return_value=[
-            {"id": 7, "app": "calc", "x": 100, "y": 50, "width": 400, "height": 300},
-            {"id": 8, "app": "calc", "x": 0, "y": 0, "width": 1000, "height": 600},
-            {"id": 9, "app": "Claude", "x": 1000, "y": 0, "width": 366, "height": 400},
+            open_window(7, x=100, y=50, width=400, height=300),
+            open_window(8, width=1000, height=600),
+            open_window(9, "Claude", x=1000, width=366, height=400),
         ]).start()
         quiet_time()
         self.addCleanup(mock.patch.stopall)
@@ -227,11 +227,13 @@ class DrawnScreenTests(unittest.TestCase):
         self.assertEqual(size, (1366, 768))
         self.assertEqual(self.desktop.view, (0, 0, 683, 384, 1366, 768))
 
-    def test_an_extension_without_the_method_falls_back_to_blanking(self):
+    def test_a_screen_that_cannot_be_drawn_falls_back_to_blanking(self):
         self.desktop.sink = FakeSink(make_frame(1366, 768, fill=255))
-        with mock.patch.object(server, "shell", return_value=None):
+        replies = {"Screen": ("", ""), "Masked": ("[[0, 0, 50, 50]]",)}
+        with mock.patch.object(server, "shell", side_effect=lambda method, *_: replies[method]):
             data, _ = self.desktop.screenshot()
         self.assertEqual(pixel(data, 100, 100), WHITE)
+        self.assertEqual(pixel(data, 10, 10), HIDDEN)
 
 
 @unittest.skipUnless(Gst.ElementFactory.find("pngenc"), "needs the GStreamer png encoder")
@@ -243,7 +245,7 @@ class HiddenAreaTests(unittest.TestCase):
         self.masked = []
         mock.patch.object(server, "shell", side_effect=self.fake_shell).start()
         mock.patch.object(server, "windows", return_value=[
-            {"id": 7, "app": "calc", "x": 100, "y": 50, "width": 400, "height": 300},
+            open_window(7, x=100, y=50, width=400, height=300),
         ]).start()
         quiet_time()
         self.addCleanup(mock.patch.stopall)
@@ -272,10 +274,10 @@ class HiddenAreaTests(unittest.TestCase):
         self.assertEqual(pixel(data, 1350, 750), HIDDEN)
         self.assertEqual(pixel(data, 600, 400), WHITE)
 
-    def test_nothing_is_blanked_without_the_extension(self):
+    def test_no_picture_without_knowing_what_is_private(self):
         with mock.patch.object(server, "shell", return_value=None):
-            data, _ = self.desktop.screenshot()
-        self.assertEqual(pixel(data, 300, 200), WHITE)
+            with self.assertRaisesRegex(DesktopError, "extension ended this session"):
+                self.desktop.screenshot()
 
 
 if __name__ == "__main__":

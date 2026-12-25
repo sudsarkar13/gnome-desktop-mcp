@@ -12,9 +12,23 @@ import * as Main from 'resource:///org/gnome/shell/ui/main.js';
 const IFACE = `
 <node>
   <interface name="local.ComputerUse">
+    <method name="Version">
+      <arg type="s" direction="out"/>
+    </method>
     <method name="Begin"/>
     <method name="End"/>
     <method name="Windows">
+      <arg type="s" direction="out"/>
+    </method>
+    <method name="Allow">
+      <arg type="s" direction="in" name="apps"/>
+    </method>
+    <method name="At">
+      <arg type="d" direction="in" name="x"/>
+      <arg type="d" direction="in" name="y"/>
+      <arg type="s" direction="out"/>
+    </method>
+    <method name="Focus">
       <arg type="s" direction="out"/>
     </method>
     <method name="Raise">
@@ -43,6 +57,8 @@ const IFACE = `
   </interface>
 </node>`;
 
+// stands for everything GNOME Shell draws itself
+const SHELL = {app: 'gnome-shell', name: 'GNOME'};
 const COMPACT_WIDTH = 440;
 const COMPACT_HEIGHT = 0.6; // of the screen height
 const MARGIN = 12;
@@ -74,12 +90,17 @@ export default class ComputerUseExtension extends Extension {
         this._shown = 0;
         this._restacked = 0;
         this._watch = 0;
-        this._dbus = Gio.DBusExportedObject.wrapJSObject(IFACE, this);
+        this._owner = null;
+        this._allowed = [];
+        this._closing = new WeakSet();
+        this._followSharing();
+        this._dbus = Gio.DBusExportedObject.wrapJSObject(IFACE, this._guarded());
         this._dbus.export(Gio.DBus.session, '/local/ComputerUse');
     }
 
     disable() {
         this.End();
+        this._unfollowSharing();
         if (this._timer)
             GLib.source_remove(this._timer);
         this._timer = 0;
@@ -91,10 +112,64 @@ export default class ComputerUseExtension extends Extension {
         this._notice = null;
     }
 
+    // Everything here shows or moves things on your desktop, so it is only for the
+    // program that began a session, and a session can only begin while GNOME has
+    // granted one. Without this any program could read your windows from here.
+    _guarded() {
+        const {methods} = Gio.DBusNodeInfo.new_for_xml(IFACE).interfaces[0];
+        const refuse = (invocation, reason) => invocation.return_error_literal(
+            Gio.DBusError, Gio.DBusError.ACCESS_DENIED, reason);
+        return Object.fromEntries(methods.map(({name, out_args}) => [`${name}Async`, (params, invocation) => {
+            const sender = invocation.get_sender();
+            if (name === 'Begin' && !this._sharing.size) {
+                refuse(invocation, 'The desktop is not being shared.');
+            } else if (name === 'Begin' ? this._owner && this._owner !== sender
+                : name !== 'Version' && this._owner !== sender) {
+                refuse(invocation, 'This session belongs to another program.');
+            } else if (this[`${name}Async`]) {
+                this[`${name}Async`](params, invocation);
+            } else {
+                const result = this[name](...params);
+                const signature = out_args.map(arg => arg.signature).join('');
+                const values = out_args.length === 1 ? [result] : result;
+                invocation.return_value(signature ? new GLib.Variant(`(${signature})`, values) : null);
+            }
+        }]));
+    }
+
+    // Keeps track of the remote control sessions GNOME has granted.
+    _followSharing() {
+        this._sharing = new Map();
+        this._controller = global.backend.get_remote_access_controller();
+        this._newHandle = this._controller?.connect('new-handle', (_controller, handle) => {
+            if (handle.is_recording)
+                return;
+            this._sharing.set(handle, handle.connect('stopped', () => {
+                this._sharing.delete(handle);
+                if (!this._sharing.size)
+                    this.End();
+            }));
+        });
+    }
+
+    _unfollowSharing() {
+        this._sharing.forEach((id, handle) => handle.disconnect(id));
+        this._sharing.clear();
+        if (this._newHandle)
+            this._controller.disconnect(this._newHandle);
+        this._newHandle = 0;
+        this._controller = null;
+    }
+
+    Version() {
+        return this.metadata['version-name'];
+    }
+
     BeginAsync(_params, invocation) {
         this._unwatch();
+        this._owner = invocation.get_sender();
         // tidy up if the caller exits without calling End
-        this._watch = Gio.bus_watch_name(Gio.BusType.SESSION, invocation.get_sender(),
+        this._watch = Gio.bus_watch_name(Gio.BusType.SESSION, this._owner,
             Gio.BusNameWatcherFlags.NONE, null, () => this.End());
         Main.overview.hide();
         this._compactClaude();
@@ -105,6 +180,8 @@ export default class ComputerUseExtension extends Extension {
 
     End() {
         this._unwatch();
+        this._owner = null;
+        this._allowed = [];
         this._cursor.hide();
         this._hideNotice();
         this._restoreClaude();
@@ -116,11 +193,33 @@ export default class ComputerUseExtension extends Extension {
             return {
                 id: window.get_stable_sequence(),
                 pid: window.get_pid(),
-                app: window.get_wm_class(),
+                ...this._app(window),
                 title: window.get_title(),
+                showing: window.showing_on_its_workspace() && window.located_on_workspace(
+                    global.workspace_manager.get_active_workspace()),
                 x, y, width, height,
             };
         }));
+    }
+
+    // The apps you allowed. Whole-screen pictures leave out windows of any other.
+    Allow(apps) {
+        this._allowed = JSON.parse(apps);
+    }
+
+    // What a click at this point would reach. Anything that isn't a window belongs
+    // to GNOME itself: the panels, notifications and dialogs.
+    At(x, y) {
+        let actor = global.stage.get_actor_at_pos(Clutter.PickMode.REACTIVE, x, y);
+        while (actor && !(actor instanceof Meta.WindowActor))
+            actor = actor.get_parent();
+        return JSON.stringify(actor ? this._app(actor.meta_window) : SHELL);
+    }
+
+    // What typing would reach.
+    Focus() {
+        const window = Main.modalCount ? null : global.display.focus_window;
+        return JSON.stringify(window ? this._app(window) : SHELL);
     }
 
     Raise(id) {
@@ -131,8 +230,24 @@ export default class ComputerUseExtension extends Extension {
         Main.activateWindow(window);
     }
 
+    _app(window) {
+        const app = Shell.WindowTracker.get_default().get_window_app(window);
+        const name = window.get_wm_class() ?? '';
+        if (!app || app.is_window_backed())
+            return {app: name, name};
+        return {app: app.get_id().replace(/\.desktop$/, ''), name: app.get_name()};
+    }
+
+    _isClaude(window) {
+        return /claude/i.test(window.get_wm_class() ?? '');
+    }
+
+    _isPrivate(window) {
+        return this._isClaude(window) || !this._allowed.includes(this._app(window).app);
+    }
+
     // Areas that must stay out of a whole-screen shot, as [x, y, width, height].
-    // Only the parts of the chat window and notice that are really visible: where
+    // Only the parts of private windows and the notice that are really visible: where
     // another window covers them there is nothing to hide, and that window is kept.
     Masked() {
         const windows = this._windows();
@@ -141,7 +256,7 @@ export default class ComputerUseExtension extends Extension {
         const areas = [];
         for (const window of windows) {
             const actor = window.get_compositor_private();
-            if (!/claude/i.test(window.get_wm_class() ?? '') || window.minimized || !actor)
+            if (!this._isPrivate(window) || window.minimized || !actor)
                 continue;
             const [x, y] = actor.get_transformed_position();
             const [width, height] = actor.get_transformed_size();
@@ -160,7 +275,7 @@ export default class ComputerUseExtension extends Extension {
     Capture(id) {
         const window = this._windows().find(w => w.get_stable_sequence() === id);
         const actor = window?.get_compositor_private();
-        if (!this._watch || !actor)
+        if (!actor || this._isPrivate(window))
             return '';
         const frame = window.get_frame_rect();
         const buffer = window.get_buffer_rect();
@@ -176,20 +291,17 @@ export default class ComputerUseExtension extends Extension {
         return path;
     }
 
-    // The whole screen as a PNG file, drawn with the chat window and the notice
-    // switched off for that one draw, so what lies under them shows instead.
+    // The whole screen as a PNG file, drawn with the chat window, the notice and the
+    // apps you have not allowed switched off for that one draw, so what lies under
+    // them shows instead.
     // The draw finishes before anything is shown again, so you never see a flicker.
-    // GNOME does not draw the wallpaper under an opaque window, so the chat window
+    // GNOME does not draw the wallpaper under an opaque window, so a hidden one
     // leaves a transparent gap. The wallpaper comes as a second file, drawn on its
     // own, for the caller to put under the first. Both files are for the caller to
     // read and delete.
     ScreenAsync(_params, invocation) {
         const reply = (screen, wallpaper) =>
             invocation.return_value(new GLib.Variant('(ss)', [screen, wallpaper]));
-        if (!this._watch) {
-            reply('', '');
-            return;
-        }
         const monitor = Main.layoutManager.primaryMonitor;
         const rect = new Mtk.Rectangle({
             x: monitor.x,
@@ -202,7 +314,7 @@ export default class ComputerUseExtension extends Extension {
             global.stage.get_color_state(), Clutter.PaintFlag.NO_CURSORS);
 
         const hidden = this._windows()
-            .filter(window => /claude/i.test(window.get_wm_class() ?? ''))
+            .filter(window => this._isPrivate(window))
             .map(window => window.get_compositor_private())
             .filter(actor => actor);
         if (this._noticeShown)
@@ -347,6 +459,7 @@ export default class ComputerUseExtension extends Extension {
         }));
         this._notice.add_child(this._glow);
         this._notice.add_child(row);
+        this._notice.connect('notify::mapped', () => this._pulseNotice());
         global.window_group.add_child(this._notice);
     }
 
@@ -397,8 +510,6 @@ export default class ComputerUseExtension extends Extension {
             duration: 300,
             mode: Clutter.AnimationMode.EASE_OUT_QUAD,
         });
-        this._pulse(this._glow, 110, 255, 1000);
-        this._pulse(this._dot, 90, 255, 700);
     }
 
     _hideNotice() {
@@ -413,16 +524,24 @@ export default class ComputerUseExtension extends Extension {
         this._notice.hide();
     }
 
-    _pulse(actor, low, high, duration, toLow = true) {
+    _pulse(actor, low, duration) {
+        actor.remove_all_transitions();
+        actor.opacity = 255;
         actor.ease({
-            opacity: toLow ? low : high,
+            opacity: low,
             duration,
+            repeatCount: -1,
+            autoReverse: true,
             mode: Clutter.AnimationMode.EASE_IN_OUT_SINE,
-            onComplete: () => {
-                if (this._noticeShown)
-                    this._pulse(actor, low, high, duration, !toLow);
-            },
         });
+    }
+
+    // nothing animates while it is not on screen, so this runs each time it appears
+    _pulseNotice() {
+        if (!this._notice.mapped)
+            return;
+        this._pulse(this._glow, 110, 1000);
+        this._pulse(this._dot, 90, 700);
     }
 
     _showCursor() {
@@ -461,9 +580,10 @@ export default class ComputerUseExtension extends Extension {
     _compactClaude() {
         if (this._saved)
             return;
-        const window = this._windows().find(w => /claude/i.test(w.get_wm_class() ?? ''));
+        const window = this._windows().find(w => this._isClaude(w));
         if (!window)
             return;
+        window.connect('unmanaging', () => this._closing.add(window));
         const maximized = window.is_maximized();
         const {x, y, width, height} = window.get_frame_rect();
         this._saved = {window, maximized, rect: {x, y, width, height}};
@@ -492,7 +612,7 @@ export default class ComputerUseExtension extends Extension {
         this._followed = null;
         this._shown = 0;
         // the window may have been closed in the meantime
-        if (!saved || !this._windows().includes(saved.window))
+        if (!saved || this._closing.has(saved.window) || !this._windows().includes(saved.window))
             return;
         followed?.forEach(id => saved.window.disconnect(id));
         if (shown)
@@ -507,6 +627,9 @@ export default class ComputerUseExtension extends Extension {
         const actor = window.get_compositor_private();
         const from = window.get_frame_rect();
         const apply = () => {
+            // closing the window ends the animation too, and moving it then crashes GNOME
+            if (this._closing.has(window))
+                return;
             actor.set_scale(1, 1);
             actor.translation_x = 0;
             actor.translation_y = 0;
@@ -539,6 +662,8 @@ export default class ComputerUseExtension extends Extension {
             GLib.source_remove(this._timer);
         this._timer = GLib.timeout_add(GLib.PRIORITY_DEFAULT, 300, () => {
             this._timer = 0;
+            if (this._closing.has(window))
+                return GLib.SOURCE_REMOVE;
             const rect = window.get_frame_rect();
             let x = target.x;
             if (keepInside) {

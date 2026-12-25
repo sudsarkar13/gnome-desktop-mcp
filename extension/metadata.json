@@ -2,5 +2,6 @@
   "uuid": "computer-use@local",
   "name": "Computer Use Cursor",
   "description": "Shows a second cursor and moves Claude's window aside while the desktop is being controlled.",
-  "shell-version": ["50"]
+  "shell-version": ["50"],
+  "version-name": "0.5.0"
 }

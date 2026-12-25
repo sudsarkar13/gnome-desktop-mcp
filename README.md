@@ -24,6 +24,7 @@ Not affiliated with Anthropic.
 - Shows a glowing orange notice with a red recording dot, just above the chat input, so it is clear the screen is in use. It is attached to the chat window and moves with it.
 - Never captures that window or the notice. A whole-screen screenshot shows the wallpaper and windows that lie under them, and a window screenshot shows the whole window even where the chat window covers it. The chat window is also left out of window lists, so only the app being worked on is seen.
 - Takes screenshots of the whole screen or of a single window.
+- Asks before each app is used for the first time in a chat. Apps you haven't allowed are left out of screenshots.
 - Asks for screen permission once. You can revoke it at any time.
 
 ## Requirements
@@ -130,9 +131,15 @@ To take the permission back, open **Revoke Computer Use Access** from the app gr
 /usr/bin/python3 ~/.local/share/claude-computer-use/server.py --revoke
 ```
 
-Screenshots are kept in memory only. The server refuses to list or press controls in Claude's own window and in GNOME's system dialogs, and tells the model never to type passwords. The mouse and keyboard tools can reach anything on screen, so treat the permission like handing someone your keyboard.
+Apart from that, a notification asks you about each app when it is first needed. Your answer counts until the chat ends. Until you allow an app:
 
-The extension also lets other programs in your session read the titles and positions of open windows.
+- its windows are left out of whole-screen screenshots, and their titles out of the window list
+- its controls can't be listed or pressed
+- clicks and typing don't reach it
+
+The chat window, GNOME's panels, notifications and system prompts are always off limits. Terminals and code editors can be clicked but not typed in, because typing there runs commands. An allowed app can still do whatever that app can do, so think about browsers where you are signed in.
+
+Screenshots are kept in memory only. Only one chat can use the desktop at a time, and the extension only answers the server that GNOME is sharing the screen with.
 
 ## Limits
 
@@ -155,7 +162,13 @@ rm -r ~/.local/share/claude-computer-use ~/.local/share/gnome-shell/extensions/c
 python3 -m unittest
 ```
 
-They run in about a second and don't touch your desktop or your saved permission. `pytest` works too.
+They run in a few seconds and don't touch your desktop or your saved permission. `pytest` works too.
+
+A second set runs the real server and extension in a separate, headless GNOME session. It takes about a minute and doesn't touch your desktop either:
+
+```bash
+integration/session.sh python3 -m unittest discover -s integration
+```
 
 ## License
 

@@ -9,7 +9,7 @@
 .computer-use-glow {
     border-radius: 999px;
     background-color: rgba(255, 138, 31, 0.35);
-    box-shadow: 0 0 12px 4px rgba(255, 138, 31, 0.95), 0 0 36px 12px rgba(255, 138, 31, 0.6);
+    box-shadow: 0 0 12px 4px rgba(255, 138, 31, 0.95);
 }
 
 .computer-use-dot {

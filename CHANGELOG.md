@@ -1,5 +1,28 @@
 # Changelog
 
+## 0.5.0 - 2026-12-25
+
+Safety
+
+- You are asked before an app is used for the first time in a chat, with a notification. Windows of other apps are left out of screenshots, and their titles out of the window list.
+- Clicks no longer land on the chat window or on anything else that a screenshot leaves out. The app is brought forward first, or the click is refused. GNOME's panels, notifications and prompts can't be clicked.
+- Typing only goes to an app you allowed. Terminals and code editors can be clicked but not typed in, because typing there runs commands. System shortcuts such as Super and Alt+F2 are refused.
+- The extension only answers the server, and only while GNOME is sharing the screen with it. Before, any program in your session could ask it for pictures of your windows.
+- Only one chat can use the desktop at a time.
+- If you stop a session from the top bar, the chat has to ask before starting another.
+
+Fixes
+
+- GNOME no longer crashes when the chat window is closed while it is moving aside or back.
+- Starting a session works with animations turned off, and from the overview.
+- The first character typed in a session is no longer lost.
+
+Tests
+
+- New tests run the real server and extension in a separate headless GNOME session.
+
+To update, run `./install.sh`, then log out and back in. The server now needs the extension of the same version.
+
 ## 0.4.0 - 2026-12-12
 
 - Whole-screen screenshots no longer show a grey block where the chat window and the notice are. They show the wallpaper and any windows that lie under them, as if the chat window were not there. Your own screen does not flicker.
