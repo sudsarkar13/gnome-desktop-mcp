@@ -37,6 +37,11 @@ def open_window(number=1, app="calc", title="Calculator", x=0, y=0, width=1000, 
             "showing": True, "x": x, "y": y, "width": width, "height": height} | more
 
 
+def model_tools():
+    """The tools without the one only the card in the chat uses."""
+    return [tool for tool in server.TOOLS if tool["name"] != "preview"]
+
+
 def quiet_time():
     patcher = mock.patch.object(server.time, "sleep")
     patcher.start()

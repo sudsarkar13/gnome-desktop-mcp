@@ -221,7 +221,8 @@ class ShowCursorTests(unittest.TestCase):
 
     def test_points_at_the_centre_without_raising_the_window(self):
         self.desktop._show_cursor_on(self.node)
-        self.assertEqual(self.calls[1:], [("Point", (3, 330, 450, True))])
+        self.assertEqual(self.calls[-1], ("Point", (3, 330, 450, True)))
+        self.assertNotIn("Raise", [call[0] for call in self.calls])
 
     def test_does_nothing_if_the_app_has_no_window(self):
         self.windows = [open_window(1, pid=99)]

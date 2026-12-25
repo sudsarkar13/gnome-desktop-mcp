@@ -25,17 +25,3 @@
     font-weight: bold;
     font-size: 11pt;
 }
-
-.computer-use-card {
-    background-color: rgba(18, 18, 18, 0.94);
-    border: 2px solid #ff8a1f;
-    border-radius: 14px;
-    padding: 8px;
-    spacing: 8px;
-    box-shadow: 0 0 12px 4px rgba(255, 138, 31, 0.5);
-}
-
-.computer-use-card-title {
-    padding: 0 6px;
-    spacing: 10px;
-}

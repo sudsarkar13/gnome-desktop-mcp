@@ -1,0 +1,102 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Desktop preview</title>
+<style>
+  body { margin: 0; font: 13px system-ui, sans-serif; }
+  #card { max-width: 420px; padding: 8px; border-radius: 12px; background: #1c1c1c; color: #fff; }
+  #title { display: flex; align-items: center; gap: 8px; padding: 0 2px; }
+  #dot { width: 8px; height: 8px; border-radius: 50%; background: #888; }
+  .active #dot { background: #ff4d4d; }
+  #screen { position: relative; margin-top: 8px; overflow: hidden; border-radius: 6px; }
+  #picture { display: block; width: 100%; }
+  #cursor { position: absolute; width: 20px; margin: -2px 0 0 -3px; transition: left .4s, top .4s; }
+</style>
+</head>
+<body>
+<div id="card">
+  <div id="title"><span id="dot"></span><span id="text" role="status">Starting</span></div>
+  <div id="screen" hidden>
+    <img id="picture" alt="The app being used">
+    <svg id="cursor" viewBox="0 0 36 36" aria-hidden="true">
+      <path d="M5 4 L29 15 L19 18 L15 29 Z" fill="#d97757" stroke="#fff" stroke-width="2.5" stroke-linejoin="round"/>
+    </svg>
+  </div>
+</div>
+<script>
+const find = id => document.getElementById(id);
+const waiting = new Map();
+let number = 0;
+let open = true;
+
+function send(message) {
+  parent.postMessage({jsonrpc: '2.0', ...message}, '*');
+}
+
+function request(method, params) {
+  return new Promise((resolve, reject) => {
+    waiting.set(++number, {resolve, reject});
+    send({id: number, method, params});
+  });
+}
+
+addEventListener('message', ({source, data}) => {
+  if (source !== parent || !data)
+    return;
+  if (data.method === 'ui/resource-teardown') {
+    open = false;
+    send({id: data.id, result: {}});
+  } else if (!data.method && waiting.has(data.id)) {
+    const {resolve, reject} = waiting.get(data.id);
+    waiting.delete(data.id);
+    data.error ? reject(new Error(data.error.message)) : resolve(data.result);
+  }
+});
+
+function show(state) {
+  find('card').classList.toggle('active', state.active);
+  find('text').textContent = !state.active ? 'Finished' : state.name ? `Using ${state.name}` : 'Ready';
+  if (state.image) {
+    find('picture').src = state.image;
+    find('screen').hidden = false;
+  }
+  find('cursor').style.display = state.cursor ? '' : 'none';
+  if (state.cursor) {
+    find('cursor').style.left = `${state.cursor[0] * 100}%`;
+    find('cursor').style.top = `${state.cursor[1] * 100}%`;
+  }
+}
+
+async function follow() {
+  await request('ui/initialize', {
+    protocolVersion: '2026-01-26',
+    appInfo: {name: 'desktop-preview', version: '1'},
+    appCapabilities: {},
+  });
+  send({method: 'ui/notifications/initialized', params: {}});
+  new ResizeObserver(() => {
+    const {width, height} = document.documentElement.getBoundingClientRect();
+    send({method: 'ui/notifications/size-changed', params: {width: Math.ceil(width), height: Math.ceil(height)}});
+  }).observe(document.documentElement);
+
+  let state = {active: true, picture: 0};
+  while (open && state.active) {
+    if (!document.hidden) {
+      const result = await request('tools/call', {name: 'preview', arguments: {seen: state.picture}});
+      if (result.isError || !result.structuredContent)
+        throw new Error('no preview');
+      state = result.structuredContent;
+      show(state);
+    }
+    await new Promise(resolve => setTimeout(resolve, 1000));
+  }
+}
+
+follow().catch(() => {
+  find('card').classList.remove('active');
+  find('text').textContent = 'No live preview here. The screenshots show what is done.';
+});
+</script>
+</body>
+</html>

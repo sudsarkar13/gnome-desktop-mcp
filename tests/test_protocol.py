@@ -10,14 +10,15 @@ from unittest import mock
 
 import server
 
-from .helpers import idle_desktop
+from .helpers import idle_desktop, model_tools
 
 METHODS = {
     "start_session": "start", "stop_session": "stop", "open_app": "open_app",
     "list_windows": "list_windows", "screenshot": "screenshot", "zoom": "zoom",
     "list_elements": "list_elements", "press": "press", "set_text": "set_text",
     "click": "click", "move_mouse": "move_mouse", "drag": "drag", "scroll": "scroll",
-    "type_text": "type_text", "press_key": "press_key",
+    "type_text": "type_text", "press_key": "press_key", "preview": "preview",
+    "set_permission": "set_permission",
 }
 SAMPLES = {"integer": 1, "string": "x"}
 
@@ -36,7 +37,7 @@ class HandleTests(unittest.TestCase):
                                               "params": {"protocolVersion": "2024-11-05"}})
         self.assertEqual(result["protocolVersion"], "2024-11-05")
         self.assertEqual(result["serverInfo"]["name"], "linux-desktop")
-        self.assertEqual(result["capabilities"], {"tools": {}})
+        self.assertEqual(result["capabilities"], {"tools": {}, "resources": {}})
         self.assertEqual(result["instructions"], server.INSTRUCTIONS)
 
     def test_initialize_has_a_default_protocol_version(self):
@@ -51,7 +52,23 @@ class HandleTests(unittest.TestCase):
         self.assertEqual(result, {"tools": server.TOOLS})
 
     def test_unknown_method(self):
-        self.assertIsNone(server.handle(self.desktop, {"method": "resources/list"}))
+        self.assertIsNone(server.handle(self.desktop, {"method": "prompts/list"}))
+
+    def test_the_card_can_be_read(self):
+        listed = server.handle(self.desktop, {"method": "resources/list"})["resources"]
+        start = next(tool for tool in server.TOOLS if tool["name"] == "start_session")
+        self.assertEqual([card["uri"] for card in listed], [start["_meta"]["ui"]["resourceUri"]])
+        card, = server.handle(self.desktop, {"method": "resources/read",
+                                             "params": {"uri": listed[0]["uri"]}})["contents"]
+        self.assertEqual(card["mimeType"], "text/html;profile=mcp-app")
+        self.assertIn("<!DOCTYPE html>", card["text"])
+        self.assertIsNone(server.handle(self.desktop, {"method": "resources/read",
+                                                       "params": {"uri": "file:///etc/passwd"}}))
+
+    def test_the_cards_own_tool_is_kept_from_the_model(self):
+        preview = next(tool for tool in server.TOOLS if tool["name"] == "preview")
+        self.assertEqual(preview["_meta"], {"ui": {"visibility": ["app"]}})
+        self.assertEqual(self.call("preview")["structuredContent"]["active"], False)
 
     def call(self, name, arguments=None):
         params = {"name": name, "arguments": arguments} if arguments is not None else {"name": name}
@@ -147,7 +164,7 @@ class ToolDefinitionTests(unittest.TestCase):
         self.assertEqual(destructive, {"press", "set_text", "click", "drag", "type_text", "press_key"})
 
     def test_every_tool_reaches_its_method(self):
-        for tool in server.TOOLS:
+        for tool in model_tools():
             name = tool["name"]
             with self.subTest(tool=name):
                 desktop = mock.MagicMock()

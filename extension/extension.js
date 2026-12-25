@@ -81,10 +81,6 @@ const CONTROL_TEXT = 'Claude has your mouse. Press Esc to stop.';
 // padding around areas that are blanked out of screenshots
 const WINDOW_PAD = 6;
 const GLOW_PAD = 30;
-// the card that shows an app Claude is using behind your windows
-const CARD_WIDTH = 320;
-const CARD_HEIGHT = 220;
-const CARD_CURSOR = 22;
 // how long after an action a window that opens can be Claude's doing, and how long
 // it and the app being used are kept from taking the keyboard once they try
 const OPENING_US = 15000000;
@@ -97,7 +93,6 @@ const HOTSPOT_Y = 4;
 export default class ComputerUseExtension extends Extension {
     enable() {
         this._buildNotice();
-        this._buildCard();
         this._cursor = new St.Icon({
             gicon: Gio.icon_new_for_string(`${this.path}/cursor.svg`),
             icon_size: 36,
@@ -115,6 +110,8 @@ export default class ComputerUseExtension extends Extension {
         this._putAway = null;
         this._escape = 0;
         this._watched = null;
+        this._unmanaging = 0;
+        this._copy = null;
         this._keep = null;
         this._watch = 0;
         this._owner = null;
@@ -137,8 +134,6 @@ export default class ComputerUseExtension extends Extension {
         this._cursor = null;
         this._notice.destroy();
         this._notice = null;
-        this._card.destroy();
-        this._card = null;
     }
 
     // Everything here shows or moves things on your desktop, so it is only for the
@@ -207,10 +202,7 @@ export default class ComputerUseExtension extends Extension {
                 if (this._keep && GLib.get_monotonic_time() < this._keep.since + OPENING_US)
                     this._keep.opened.set(window, null);
             }),
-            display.connect('notify::focus-window', () => {
-                this._giveFocusBack();
-                this._placeCard();
-            }),
+            display.connect('notify::focus-window', () => this._giveFocusBack()),
             display.connect('accelerator-activated', (_display, action) => {
                 if (action === this._escape)
                     this._sharing.forEach((_id, handle) => handle.stop());
@@ -227,7 +219,7 @@ export default class ComputerUseExtension extends Extension {
             return;
         this._takenOver = true;
         this._keep = null;
-        this._showInCard(null);
+        this._keepDrawn(null);
         Main.overview.hide();
         this._putWindowsAway();
         this._compactClaude();
@@ -262,7 +254,7 @@ export default class ComputerUseExtension extends Extension {
         this._takenOver = false;
         this.EscapeStops(false);
         this._keep = null;
-        this._showInCard(null);
+        this._keepDrawn(null);
         this._cursor.hide();
         this._hideNotice();
         this._restoreClaude();
@@ -270,10 +262,10 @@ export default class ComputerUseExtension extends Extension {
         this._unfollowClaude();
     }
 
-    // Shows this window in the card while it is behind others.
+    // This window is about to be used or captured.
     Watch(id) {
         if (!this._takenOver)
-            this._showInCard(this._windows().find(w => w.get_stable_sequence() === id) ?? null);
+            this._keepDrawn(this._windows().find(w => w.get_stable_sequence() === id) ?? null);
     }
 
     // The app being used and windows that open because of it must not take the keyboard
@@ -378,8 +370,6 @@ export default class ComputerUseExtension extends Extension {
             const holes = this._claude ? above(this._claude) : [];
             areas.push(...this._visible(this._padded(x, y, width, height, GLOW_PAD), holes));
         }
-        if (this._card.visible)
-            areas.push(this._padded(this._card.x, this._card.y, this._card.width, this._card.height, WINDOW_PAD));
         return JSON.stringify(areas);
     }
 
@@ -511,31 +501,22 @@ export default class ComputerUseExtension extends Extension {
         return [x, y];
     }
 
-    // Points at a spot on the screen. In a window behind others the card shows it.
+    // Points at a spot on the screen, unless it is in a window behind others.
     Point(id, x, y, pressed) {
         if (this._takenOver)
             this.Raise(id);
         this.Watch(id);
-        if (this._inCard()) {
-            const {scale, frame} = this._cardView;
-            const left = Math.round((x - frame.x) * scale);
-            const top = Math.round((y - frame.y) * scale);
-            const size = CARD_CURSOR / this._cursor.icon_size;
+        if (this._watched && this._watched !== global.display.focus_window) {
             this._cursor.hide();
-            this._glideCursor(this._cardCursor, left - HOTSPOT_X * size, top - HOTSPOT_Y * size,
-                () => pressed && this._ripple(this._cardStage, left, top, 24));
             return;
         }
         this._showCursor();
-        this._glideCursor(this._cursor, x - HOTSPOT_X, y - HOTSPOT_Y,
-            () => pressed && this._ripple(Main.uiGroup, x, y, 48));
-    }
-
-    _glideCursor(cursor, x, y, onComplete) {
-        cursor.ease({
-            x, y, onComplete,
+        this._cursor.ease({
+            x: x - HOTSPOT_X,
+            y: y - HOTSPOT_Y,
             duration: GLIDE_MS,
             mode: Clutter.AnimationMode.EASE_IN_OUT_CUBIC,
+            onComplete: () => pressed && this._ripple(x, y),
         });
     }
 
@@ -607,12 +588,12 @@ export default class ComputerUseExtension extends Extension {
             visible: false,
             reactive: false,
         });
-        this._glow = new St.Widget({
+        const glow = new St.Widget({
             style_class: 'computer-use-glow',
             x_expand: true,
             y_expand: true,
         });
-        this._dot = new St.Widget({
+        const dot = new St.Widget({
             style_class: 'computer-use-dot',
             y_align: Clutter.ActorAlign.CENTER,
         });
@@ -621,99 +602,27 @@ export default class ComputerUseExtension extends Extension {
             style_class: 'computer-use-text',
             y_align: Clutter.ActorAlign.CENTER,
         });
-        row.add_child(this._dot);
+        row.add_child(dot);
         row.add_child(this._noticeText);
-        this._notice.add_child(this._glow);
+        this._notice.add_child(glow);
         this._notice.add_child(row);
-        this._notice.connect('notify::mapped', () => this._pulseNotice());
         global.window_group.add_child(this._notice);
     }
 
-    _buildCard() {
-        this._card = new St.BoxLayout({
-            style_class: 'computer-use-card',
-            orientation: Clutter.Orientation.VERTICAL,
-            visible: false,
-            reactive: false,
-        });
-        const row = new St.BoxLayout({style_class: 'computer-use-card-title'});
-        this._cardDot = new St.Widget({
-            style_class: 'computer-use-dot',
-            y_align: Clutter.ActorAlign.CENTER,
-        });
-        this._cardText = new St.Label({
-            style_class: 'computer-use-text',
-            y_align: Clutter.ActorAlign.CENTER,
-        });
-        row.add_child(this._cardDot);
-        row.add_child(this._cardText);
-        this._cardStage = new St.Widget({
-            layout_manager: new Clutter.FixedLayout(),
-            x_align: Clutter.ActorAlign.CENTER,
-            clip_to_allocation: true,
-        });
-        this._cardPicture = new Clutter.Clone();
-        this._cardCursor = new St.Icon({
-            gicon: Gio.icon_new_for_string(`${this.path}/cursor.svg`),
-            icon_size: CARD_CURSOR,
-        });
-        this._cardStage.add_child(this._cardPicture);
-        this._cardStage.add_child(this._cardCursor);
-        this._card.add_child(row);
-        this._card.add_child(this._cardStage);
-        this._card.connect('notify::mapped', () => {
-            if (this._card.mapped)
-                this._pulse(this._cardDot, 90, 700);
-        });
-        Main.uiGroup.add_child(this._card);
-        this._cardView = null;
-        this._cardSignals = [];
-    }
-
-    _showInCard(window) {
+    // GNOME lets an app that is covered stop drawing. An invisible copy of the window
+    // keeps it up to date for pictures, without anything extra on your screen.
+    _keepDrawn(window) {
         if (window === this._watched)
             return;
-        this._cardSignals.forEach(id => this._watched.disconnect(id));
-        this._cardSignals = [];
+        this._watched?.disconnect(this._unmanaging);
         this._watched = window;
-        if (window) {
-            this._cardSignals = [
-                window.connect('size-changed', () => this._placeCard()),
-                window.connect('unmanaging', () => this._showInCard(null)),
-            ];
-            this._cardText.text = `Claude is using ${this._app(window).name}`;
-            this._cardCursor.set_position(CARD_WIDTH / 2, CARD_HEIGHT / 2);
-        }
-        this._cardPicture.source = window?.get_compositor_private() ?? null;
-        this._placeCard();
-    }
-
-    // the app is somewhere you are not looking
-    _inCard() {
-        return this._watched !== null && this._watched !== global.display.focus_window;
-    }
-
-    // Bottom left, showing the whole window. Being drawn here also keeps an app
-    // updating while other windows cover it.
-    _placeCard() {
-        if (!this._inCard()) {
-            this._card.hide();
+        this._copy?.destroy();
+        this._copy = null;
+        if (!window)
             return;
-        }
-        const window = this._watched;
-        const frame = window.get_frame_rect();
-        const buffer = window.get_buffer_rect();
-        const scale = Math.min(CARD_WIDTH / frame.width, CARD_HEIGHT / frame.height, 1);
-        this._cardView = {scale, frame};
-        this._cardStage.set_size(Math.round(frame.width * scale), Math.round(frame.height * scale));
-        this._cardPicture.set_scale(scale, scale);
-        this._cardPicture.set_position((buffer.x - frame.x) * scale, (buffer.y - frame.y) * scale);
-
-        const area = Main.layoutManager.getWorkAreaForMonitor(Main.layoutManager.primaryIndex);
-        const [, height] = this._card.get_preferred_height(-1);
-        this._card.set_position(area.x + MARGIN, area.y + area.height - MARGIN - height);
-        Main.uiGroup.set_child_above_sibling(this._card, null);
-        this._card.show();
+        this._unmanaging = window.connect('unmanaging', () => this._keepDrawn(null));
+        this._copy = new Clutter.Clone({source: window.get_compositor_private(), opacity: 0});
+        Main.uiGroup.add_child(this._copy);
     }
 
     // top right corner, a bit over half the screen high
@@ -768,31 +677,8 @@ export default class ComputerUseExtension extends Extension {
 
     _hideNotice() {
         this._noticeShown = false;
-        for (const actor of [this._notice, this._glow, this._dot])
-            actor.remove_all_transitions();
-        this._glow.opacity = 255;
-        this._dot.opacity = 255;
+        this._notice.remove_all_transitions();
         this._notice.hide();
-    }
-
-    _pulse(actor, low, duration) {
-        actor.remove_all_transitions();
-        actor.opacity = 255;
-        actor.ease({
-            opacity: low,
-            duration,
-            repeatCount: -1,
-            autoReverse: true,
-            mode: Clutter.AnimationMode.EASE_IN_OUT_SINE,
-        });
-    }
-
-    // nothing animates while it is not on screen, so this runs each time it appears
-    _pulseNotice() {
-        if (!this._notice.mapped)
-            return;
-        this._pulse(this._glow, 110, 1000);
-        this._pulse(this._dot, 90, 700);
     }
 
     _showCursor() {
@@ -805,9 +691,10 @@ export default class ComputerUseExtension extends Extension {
         Main.uiGroup.set_child_above_sibling(this._cursor, null);
     }
 
-    _ripple(parent, x, y, size) {
+    _ripple(x, y) {
+        const size = 48;
         const ring = new St.Widget({
-            style: `border: ${size / 16}px solid #d97757; border-radius: ${size / 2}px;`,
+            style: `border: 3px solid #d97757; border-radius: ${size / 2}px;`,
             width: size,
             height: size,
             x: x - size / 2,
@@ -816,9 +703,8 @@ export default class ComputerUseExtension extends Extension {
             scale_y: 0.2,
         });
         ring.set_pivot_point(0.5, 0.5);
-        parent.add_child(ring);
-        if (parent === Main.uiGroup)
-            parent.set_child_above_sibling(this._cursor, null);
+        Main.uiGroup.add_child(ring);
+        Main.uiGroup.set_child_above_sibling(this._cursor, null);
         ring.ease({
             scale_x: 1,
             scale_y: 1,

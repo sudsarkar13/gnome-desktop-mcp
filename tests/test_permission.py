@@ -10,6 +10,7 @@ from unittest import mock
 from gi.repository import GLib
 
 import server
+from server import DesktopError
 
 from .helpers import active_desktop, idle_desktop
 
@@ -52,6 +53,7 @@ class RevokeTests(unittest.TestCase):
         self.path = os.path.join(folder.name, "restore_token")
         self.bus = mock.Mock()
         for patcher in (mock.patch.object(server, "TOKEN_FILE", self.path),
+                        mock.patch.object(server, "CHOICES_FILE", os.path.join(folder.name, "permissions.json")),
                         mock.patch.object(server, "session_bus", return_value=self.bus)):
             patcher.start()
             self.addCleanup(patcher.stop)
@@ -85,6 +87,95 @@ class RevokeTests(unittest.TestCase):
             server.main()
         self.assertEqual(out.getvalue(), "done\n")
         run.assert_called_once_with(["notify-send", "Computer use", "done"], check=False)
+
+
+class SettledTests(unittest.TestCase):
+    """What the user settled in the chat counts from then on."""
+
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        for name, file in (("CHOICES_FILE", "permissions.json"), ("TOKEN_FILE", "restore_token")):
+            mock.patch.object(server, name, os.path.join(folder.name, file)).start()
+        mock.patch.object(server, "shell").start()
+        mock.patch.object(server, "app_id", side_effect=lambda app: (app, app.title())).start()
+        mock.patch.object(server, "find_installed", side_effect=lambda name: name.lower()).start()
+        self.ask = mock.patch.object(server, "ask", return_value=True).start()
+        self.addCleanup(mock.patch.stopall)
+        self.desktop = self.chat()
+
+    def chat(self):
+        desktop = active_desktop()
+        desktop.may_take_over = None
+        return desktop
+
+    def settle(self, what, answer):
+        self.desktop.set_permission(what, answer)
+        self.ask.reset_mock()
+
+    def test_the_answer_names_the_app_that_was_found(self):
+        self.assertIn("never for Mail", self.desktop.set_permission("mail", "never"))
+
+    def test_one_app(self):
+        self.settle("Files", "always")
+        chat = self.chat()
+        chat._need("files", "Files")
+        self.ask.assert_not_called()
+        chat._need("mail", "Mail")
+        chat._ask_for_control()
+        self.assertEqual(self.ask.call_count, 2)
+
+    def test_everything(self):
+        self.settle("everything", "always")
+        chat = self.chat()
+        chat._need("files", "Files")
+        chat._ask_for_control()
+        self.ask.assert_not_called()
+
+    def test_never(self):
+        self.settle("Mail", "never")
+        self.settle("everything", "always")
+        self.settle("mouse", "never")
+        chat = self.chat()
+        with self.assertRaisesRegex(DesktopError, "never wants Mail"):
+            chat._need("mail", "Mail")
+        with self.assertRaisesRegex(DesktopError, "does not want their mouse"):
+            chat._ask_for_control()
+        self.ask.assert_not_called()
+
+    def test_only_allowing_needs_a_confirmation(self):
+        self.ask.return_value = False
+        for answer in (False, None):
+            self.ask.return_value = answer
+            with self.assertRaisesRegex(DesktopError, "nothing was changed"):
+                self.desktop.set_permission("everything", "always")
+        self.assertEqual(server.app_choice("files"), "ask")
+        self.ask.reset_mock()
+        self.desktop.set_permission("Files", "never")
+        self.desktop.set_permission("everything", "ask")
+        self.ask.assert_not_called()
+
+    def test_asking_again_counts_in_this_chat_too(self):
+        for undo in (lambda: self.settle("Files", "ask"), lambda: self.settle("everything", "ask")):
+            self.settle("everything", "always")
+            self.desktop._need("files", "Files")
+            undo()
+            self.assertNotIn("files", self.desktop.allowed)
+            self.desktop._need("files", "Files")
+            self.ask.assert_called_once()
+
+    def test_revoking_forgets_the_choices(self):
+        self.settle("everything", "always")
+        server.revoke()
+        self.assertEqual((server.app_choice("files"), server.mouse_choice()), ("ask", "ask"))
+
+    def test_what_is_off_limits_stays_so(self):
+        self.settle("everything", "always")
+        with self.assertRaisesRegex(DesktopError, "off limits"):
+            self.desktop._need("gnome-shell", "GNOME")
+        with mock.patch.object(server, "runs_commands", return_value=True), \
+                self.assertRaisesRegex(DesktopError, "can run commands"):
+            self.desktop._need_typing("terminal", "Terminal")
 
 
 class AskingTests(unittest.TestCase):

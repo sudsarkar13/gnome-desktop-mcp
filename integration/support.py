@@ -29,10 +29,16 @@ class Server:
     def __init__(self):
         script = Path(os.environ["HOME"], "server.py")
         shutil.copy(HERE.parent / "server.py", script)
+        shutil.copy(HERE.parent / "card.html", script.parent)
         self.process = subprocess.Popen([sys.executable, str(script)], stdin=subprocess.PIPE,
                                         stdout=subprocess.PIPE, bufsize=0)
         self.number = 0
         self.pending = b""
+
+    def preview(self, seen):
+        """What the card in the chat asks for."""
+        self.send("preview", seen=seen)
+        return self.read()["structuredContent"]
 
     def send(self, tool, /, **arguments):
         self.number += 1
@@ -40,14 +46,17 @@ class Server:
                    "params": {"name": tool, "arguments": arguments}}
         self.process.stdin.write(json.dumps(message).encode() + b"\n")
 
-    def receive(self, timeout=25):
+    def read(self, timeout=25):
         end = time.monotonic() + timeout
         while b"\n" not in self.pending:
             if not select.select([self.process.stdout], [], [], max(0, end - time.monotonic()))[0]:
                 raise TimeoutError("no answer from the server")
             self.pending += os.read(self.process.stdout.fileno(), 1 << 20)
         line, self.pending = self.pending.split(b"\n", 1)
-        result = json.loads(line)["result"]
+        return json.loads(line)["result"]
+
+    def receive(self, timeout=25):
+        result = self.read(timeout)
         text = result["content"][-1]["text"]
         if result.get("isError"):
             raise ToolError(text)

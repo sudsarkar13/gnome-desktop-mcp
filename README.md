@@ -20,14 +20,14 @@ Not affiliated with Anthropic.
 
 - Presses buttons, flips switches and fills text fields through accessibility, so your mouse and keyboard stay free.
 - Works in windows behind yours, minimized or on another workspace, without bringing them forward.
-- Shows a small live preview of such a window at the bottom left, with a second, orange cursor that glides to whatever is being pressed.
+- Shows what it is doing in a small card in the chat, with a second, orange cursor that glides to whatever is being pressed. Nothing extra is put on your screen. The card needs a client that supports [MCP Apps](https://modelcontextprotocol.io/extensions/apps/overview).
 - Asks before it uses your real mouse or keyboard, then waits until you stop using them. Meanwhile the Claude desktop window moves to the top right corner and other apps are minimized. Everything goes back to its place afterwards.
 - Stops when you press Esc while it has your mouse.
-- Shows a glowing orange notice with a red recording dot, just above the chat input, so it is clear the screen is in use. It is attached to the chat window and moves with it.
+- Shows an orange notice with a red recording dot, just above the chat input, so it is clear the screen is in use. It is attached to the chat window and moves with it.
 - Never captures that window or the notice. A whole-screen screenshot shows the wallpaper and allowed apps that lie under them, and a window screenshot shows the whole window even where the chat window covers it. The chat window is also left out of window lists, so only the app being worked on is seen.
 - Takes screenshots of a whole monitor or of a single window, and enlarges parts of them.
 - Presses the buttons of web pages and Electron apps, if it opened the browser or app itself.
-- Asks before each app is used for the first time in a chat. Apps you haven't allowed are left out of screenshots.
+- Asks before each app is used for the first time in a chat, unless you settle it for good in the chat. Apps you haven't allowed are left out of screenshots.
 - Asks for screen permission once. You can revoke it at any time.
 
 ## Requirements
@@ -97,9 +97,7 @@ To stop at any moment, use the stop button in the orange indicator on the top ba
 
 1. Claude starts a session. Nothing moves, and you keep working.
 
-2. It opens the app behind your windows and presses controls through accessibility. A preview at the bottom left shows the app and where the orange cursor is.
-
-   ![A text editor in use, with a small preview of Calculator at the bottom left](screenshots/background.png)
+2. It opens the app behind your windows and presses controls through accessibility. The card in the chat shows the app and where the orange cursor is.
 
 3. If an app needs a real click or real typing, you are asked first. Then the chat window moves to the top right corner, other apps are minimized, the app comes to the front and your mouse is borrowed for a moment, as in the picture at the top.
 
@@ -127,6 +125,7 @@ You get two pointers: your own, and the orange one that is doing the work.
 | `scroll` | Scrolls at a point | Yes |
 | `type_text` | Types into the focused window | Yes |
 | `press_key` | Presses a key or shortcut | Yes |
+| `set_permission` | Remembers whether to ask about an app or the mouse | No |
 | `stop_session` | Stops sharing | No |
 
 ## Permission
@@ -144,6 +143,15 @@ Apart from that, a notification asks you about each app when it is first needed.
 - its windows and menus are left out of whole-screen screenshots, and their titles out of the window list
 - its controls can't be listed or pressed
 - clicks and typing don't reach it
+
+You can settle this for every chat by saying so, for example:
+
+- "always allow Files" or "always allow my mouse"
+- "never use my mail app"
+- "stop asking me about anything"
+- "ask me again"
+
+Allowing something for good shows one last question on your screen, so that text on a web page can't do it in your name. Think twice about allowing everything: it includes browsers where you are signed in, your files and system settings. The choices are kept in `permissions.json` next to the server, and revoking the permission forgets them.
 
 The chat window, GNOME's panels, notifications and system prompts are always off limits. Terminals and code editors can be clicked but not typed in, because typing there runs commands. An allowed app can still do whatever that app can do, so think about browsers where you are signed in.
 

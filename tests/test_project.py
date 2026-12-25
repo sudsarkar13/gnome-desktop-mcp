@@ -6,6 +6,8 @@ from pathlib import Path
 
 import server
 
+from .helpers import model_tools
+
 ROOT = Path(__file__).resolve().parent.parent
 
 
@@ -83,7 +85,7 @@ class ReleaseTests(unittest.TestCase):
 
     def test_readme_lists_every_tool(self):
         documented = set(re.findall(r"^\| `(\w+)` \|", read("README.md"), re.M))
-        self.assertEqual(documented, {tool["name"] for tool in server.TOOLS})
+        self.assertEqual(documented, {tool["name"] for tool in model_tools()})
 
     def test_revoke_launcher_runs_the_installed_server(self):
         launcher = read("computer-use-revoke.desktop.in")
@@ -91,7 +93,7 @@ class ReleaseTests(unittest.TestCase):
         self.assertIn("@SERVER@", launcher)
 
     def test_the_saved_permission_is_never_committed(self):
-        self.assertIn("restore_token", read(".gitignore").split())
+        self.assertLessEqual({"restore_token", "permissions.json"}, set(read(".gitignore").split()))
 
 
 if __name__ == "__main__":

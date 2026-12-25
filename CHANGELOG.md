@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.9.0 - 2026-12-25
+
+- The preview has moved from the bottom left of the screen into the chat, as a card that shows the last picture of the app and where the cursor is. It needs a client that supports MCP Apps.
+- A session no longer slows the computer down while nothing happens. The screen is not recorded all the time any more, and the notice no longer pulses, which made GNOME redraw the screen constantly.
+- You can settle permissions for every chat by saying so, such as "always allow Files", "never use my mail app", "stop asking me" or "ask me again". The new tool `set_permission` remembers it. Allowing something for good is confirmed once on your screen. Terminals and code editors still can't be typed in, and Esc still stops everything.
+
 ## 0.8.0 - 2026-12-25
 
 More apps

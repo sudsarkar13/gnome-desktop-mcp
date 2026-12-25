@@ -59,6 +59,21 @@ class PermissionTests(DesktopTestCase):
                                               "Claude can click in it, but not type.")
 
 
+class SettledTests(DesktopTestCase):
+    def test_a_choice_counts_in_the_next_chat(self):
+        self.window("test.green", "Green")
+        self.server("set_permission", what="everything", answer="always")
+        self.assertEqual(len(self.questions()), 1)
+        other = Server()
+        self.addCleanup(other.close)
+        other("start_session")
+        other("screenshot", window=other.windows()["test.green"])
+        self.assertEqual(len(self.questions()), 1)
+        other("set_permission", what="everything", answer="ask")
+        other("screenshot", window=other.windows()["test.green"])
+        self.assertEqual(len(self.questions()), 2)
+
+
 class PictureTests(DesktopTestCase):
     """A picture of the whole screen shows nothing the user has not allowed."""
 

@@ -1,7 +1,7 @@
 import time
 
 from support import (
-    KEYBOARD, DesktopTestCase, ToolError, alt_tab, evaluate, extension, find_window, in_front,
+    KEYBOARD, DesktopTestCase, Picture, ToolError, alt_tab, evaluate, extension, find_window, in_front,
     press_escape, use_window, wait_for)
 
 GREEN, BLUE, RED = "#00ff00", "#0000ff", "#ff0000"
@@ -23,8 +23,8 @@ class BackgroundTestCase(DesktopTestCase):
         use_window("Blue")
         self.server("start_session")
 
-    def card(self):
-        return extension("it._card.visible")
+    def card(self, seen=0):
+        return self.server.preview(seen)
 
 
 class WorkingBehindTests(BackgroundTestCase):
@@ -103,26 +103,30 @@ class WorkingBehindTests(BackgroundTestCase):
         self.assertEqual(in_front(), "White")
         use_window("Blue")
 
-    def test_the_card_shows_the_app(self):
-        self.assertFalse(self.card())
+    def test_the_card_in_the_chat_shows_the_app(self):
+        self.assertEqual(self.card(), {"active": True, "name": None, "cursor": None, "picture": 0})
         self.server("press", element=self.server.element("Green", "Go"))
-        self.assertTrue(self.card())
-        x, y, width, height = extension("[it._card.x, it._card.y, it._card.width, it._card.height]")
-        self.assertLess(x + width, 400)
-        self.assertLessEqual(y + height, 800)
-        self.assertGreater(y, 400)
-        # the cursor points at the middle of the button
-        cursor = extension("[it._cardCursor.x / it._cardStage.width,"
-                           " it._cardCursor.y / it._cardStage.height]")
-        self.assertAlmostEqual(cursor[0], 0.5, delta=0.05)
-        self.assertAlmostEqual(cursor[1], 0.5, delta=0.12)
-
-        use_window("Green")
-        self.assertFalse(self.card())
-        use_window("Blue")
-        self.assertTrue(self.card())
+        card = self.card()
+        self.assertEqual((card["active"], card["picture"]), (True, 1))
+        picture = Picture(card["image"].split(",")[1])
+        self.assertAlmostEqual(picture.size[0] / picture.size[1], 700 / 500, delta=0.02)
+        # the cursor points at the button in the middle of the header
+        self.assertAlmostEqual(card["cursor"][0], 0.5, delta=0.05)
+        self.assertNotIn("image", self.card(seen=1))
         self.server("stop_session")
-        self.assertFalse(self.card())
+        self.assertEqual(self.card()["active"], False)
+        self.assertNotIn("image", self.card())
+
+    def test_nothing_is_drawn_or_recorded_while_waiting(self):
+        self.server("press", element=self.server.element("Green", "Go"))
+        self.assertFalse(extension("it._cursor.visible"))
+        self.assertEqual(extension("it._copy.opacity"), 0)
+        time.sleep(1)
+        evaluate("globalThis.frames = 0; globalThis.counting = "
+                 "global.stage.connect('after-paint', () => globalThis.frames++); 0")
+        time.sleep(3)
+        frames = evaluate("global.stage.disconnect(globalThis.counting); globalThis.frames")
+        self.assertLess(frames, 10)
 
 
 class TakingOverTests(BackgroundTestCase):
@@ -149,7 +153,6 @@ class TakingOverTests(BackgroundTestCase):
         self.click()
         wait_for(lambda: self.app() == ["pressed"])
         self.assertEqual(in_front(), "Green")
-        self.assertFalse(self.card())
         away = {title: minimized for title, minimized, *_ in self.layout()[0]}
         self.assertEqual(away, {"Green": False, "Claude": False, "Blue": True, "Pink": True, "Minimized": True})
         self.assertNotEqual(place("Claude"), [row[2:] for row in before[0] if row[0] == "Claude"][0])

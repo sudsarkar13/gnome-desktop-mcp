@@ -7,7 +7,7 @@ extension="$HOME/.local/share/gnome-shell/extensions/computer-use@local"
 applications="$HOME/.local/share/applications"
 
 mkdir -p "$app" "$extension" "$applications"
-cp "$src/server.py" "$app/"
+cp "$src/server.py" "$src/card.html" "$app/"
 cp "$src"/extension/* "$extension/"
 sed "s|@SERVER@|$app/server.py|" "$src/computer-use-revoke.desktop.in" \
     > "$applications/computer-use-revoke.desktop"

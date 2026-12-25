@@ -1,3 +1,5 @@
+import base64
+import contextlib
 import json
 import os
 import tempfile
@@ -23,12 +25,12 @@ def make_frame(width, height, fill=0):
     return Gst.Sample.new(buffer, caps, None, None)
 
 
-class FakeSink:
-    def __init__(self, sample):
-        self.sample = sample
-
-    def emit(self, name, timeout):
-        return self.sample
+def stream(desktop, frame):
+    """Make the screen recording deliver this frame, or None."""
+    pipeline = mock.Mock()
+    pipeline.get_by_name.return_value.emit.return_value = frame
+    desktop._open_stream = mock.Mock(return_value=pipeline)
+    return pipeline
 
 
 def load(data):
@@ -82,7 +84,7 @@ class ScreenshotTests(unittest.TestCase):
     def setUp(self):
         self.desktop = active_desktop()
         # a 2x screen: 1366x768 logical pixels, 2732x1536 in the frame
-        self.desktop.sink = FakeSink(make_frame(2732, 1536))
+        stream(self.desktop, make_frame(2732, 1536))
         self.masked = []
         self.captured = []
         self.shell = mock.patch.object(server, "shell", side_effect=self.fake_shell).start()
@@ -158,15 +160,36 @@ class ScreenshotTests(unittest.TestCase):
         self.assertEqual(self.asked_for("Raise"), [])
 
     def test_no_picture_yet(self):
-        self.desktop.sink = FakeSink(None)
+        stream(self.desktop, None)
         with self.assertRaisesRegex(DesktopError, "No picture received"):
             self.desktop.screenshot()
 
-    def test_the_last_picture_is_reused_when_no_new_one_arrives(self):
-        self.desktop.screenshot()
-        self.desktop.sink = FakeSink(None)
-        _, size = self.desktop.screenshot()
-        self.assertEqual(size, (1366, 768))
+    def test_the_screen_is_only_recorded_for_the_moment_of_a_picture(self):
+        for frame in (make_frame(1366, 768), None):
+            pipeline = stream(self.desktop, frame)
+            with contextlib.suppress(DesktopError):
+                self.desktop.screenshot()
+            pipeline.set_state.assert_called_once_with(Gst.State.NULL)
+
+    def test_the_card_gets_a_small_copy_once(self):
+        self.assertEqual(self.desktop.preview(), {"active": True, "name": None, "cursor": None, "picture": 0})
+        self.desktop.screenshot(window=7)
+        card = self.desktop.preview()
+        self.assertEqual((card["name"], card["picture"]), ("Calc", 1))
+        self.assertEqual(picture_size(base64.b64decode(card["image"].split(",")[1])), (640, 480))
+        self.assertNotIn("image", self.desktop.preview(seen=1))
+
+    def test_see_through_corners_do_not_stop_the_card(self):
+        image = GdkPixbuf.Pixbuf.new(GdkPixbuf.Colorspace.RGB, True, 8, 100, 50)
+        image.fill(0x00000000)
+        self.desktop._show_in_card(image, (0, 0, 100, 50), "Calc")
+        data = base64.b64decode(self.desktop.preview()["image"].split(",")[1])
+        self.assertEqual(picture_size(data), (100, 50))
+
+    def test_the_card_shows_where_the_cursor_is(self):
+        self.desktop.screenshot(window=7)
+        self.desktop._point_in_card(300, 125)
+        self.assertEqual(self.desktop.preview()["cursor"], [0.5, 0.25])
 
 
 class ZoomTests(unittest.TestCase):
@@ -219,7 +242,7 @@ class DrawnScreenTests(unittest.TestCase):
 
     def setUp(self):
         self.desktop = active_desktop()
-        self.desktop.sink = FakeSink(None)  # the stream must not be needed
+        stream(self.desktop, None)  # the stream must not be needed
         self.files = []
         self.asked = []
         self.places = []
@@ -276,7 +299,7 @@ class DrawnScreenTests(unittest.TestCase):
                 self.desktop.screenshot(monitor=2)
 
     def test_a_screen_that_cannot_be_drawn_falls_back_to_blanking(self):
-        self.desktop.sink = FakeSink(make_frame(1366, 768, fill=255))
+        stream(self.desktop, make_frame(1366, 768, fill=255))
         replies = {"Screen": ("", ""), "Masked": ("[[0, 0, 50, 50]]",)}
         with mock.patch.object(server, "shell", side_effect=lambda method, *_: replies[method]):
             data, _ = self.desktop.screenshot()
@@ -288,7 +311,7 @@ class DrawnScreenTests(unittest.TestCase):
 class HiddenAreaTests(unittest.TestCase):
     def setUp(self):
         self.desktop = active_desktop()
-        self.desktop.sink = FakeSink(make_frame(2732, 1536, fill=255))
+        stream(self.desktop, make_frame(2732, 1536, fill=255))
         self.masked = []
         mock.patch.object(server, "shell", side_effect=self.fake_shell).start()
         mock.patch.object(server, "windows", return_value=[
