@@ -25,13 +25,14 @@ Not affiliated with Anthropic.
 - Stops when you press Esc while it has your mouse.
 - Shows a glowing orange notice with a red recording dot, just above the chat input, so it is clear the screen is in use. It is attached to the chat window and moves with it.
 - Never captures that window or the notice. A whole-screen screenshot shows the wallpaper and allowed apps that lie under them, and a window screenshot shows the whole window even where the chat window covers it. The chat window is also left out of window lists, so only the app being worked on is seen.
-- Takes screenshots of the whole screen or of a single window.
+- Takes screenshots of a whole monitor or of a single window, and enlarges parts of them.
+- Presses the buttons of web pages and Electron apps, if it opened the browser or app itself.
 - Asks before each app is used for the first time in a chat. Apps you haven't allowed are left out of screenshots.
 - Asks for screen permission once. You can revoke it at any time.
 
 ## Requirements
 
-Tested on Ubuntu 26.04 with GNOME 50 on Wayland, with a single monitor.
+Tested on Ubuntu 26.04 with GNOME 50 on Wayland.
 
 ```bash
 sudo apt install python3-gi gstreamer1.0-pipewire gir1.2-atspi-2.0 gir1.2-gst-plugins-base-1.0 libnotify-bin
@@ -98,6 +99,8 @@ To stop at any moment, use the stop button in the orange indicator on the top ba
 
 2. It opens the app behind your windows and presses controls through accessibility. A preview at the bottom left shows the app and where the orange cursor is.
 
+   ![A text editor in use, with a small preview of Calculator at the bottom left](screenshots/background.png)
+
 3. If an app needs a real click or real typing, you are asked first. Then the chat window moves to the top right corner, other apps are minimized, the app comes to the front and your mouse is borrowed for a moment, as in the picture at the top.
 
 4. It takes a screenshot to check the result, then ends the session and puts everything back. A screenshot of an app is the whole app window, with nothing of the Claude window in it, even where that window sits on top.
@@ -113,7 +116,8 @@ You get two pointers: your own, and the orange one that is doing the work.
 | `start_session` | Starts sharing the screen | No |
 | `open_app` | Opens an installed app by name | No |
 | `list_windows` | Lists open windows | No |
-| `screenshot` | Captures the screen or one window | No |
+| `screenshot` | Captures a monitor or one window | No |
+| `zoom` | Enlarges a part of the last screenshot | No |
 | `list_elements` | Lists an app's buttons, switches and fields | No |
 | `press` | Presses one of those controls | No |
 | `set_text` | Replaces the text in a field | No |
@@ -148,7 +152,9 @@ Screenshots are kept in memory only. Only one chat can use the desktop at a time
 ## Limits
 
 - Some controls only respond to a real click, such as check boxes and clickable list rows. For those the pointer is borrowed for a moment and then put back.
-- Apps that don't expose their controls to accessibility, which includes many Electron apps and web pages, need the real mouse and keyboard.
+- Browsers and Electron apps only expose their controls to accessibility when `open_app` starts them. If one is already running, it needs the real mouse and keyboard, or to be closed and opened again. Text fields in them always need real typing.
+- Other monitors can only be used if you chose them in GNOME's sharing dialog. To choose again, revoke the permission first.
+- Several monitors were only tested in a headless session, not on real hardware.
 
 ## Uninstall
 
@@ -168,10 +174,16 @@ python3 -m unittest
 
 They run in a few seconds and don't touch your desktop or your saved permission. `pytest` works too.
 
-A second set runs the real server and extension in a separate, headless GNOME session. It takes about three minutes and doesn't touch your desktop either:
+A second set runs the real server and extension in a separate, headless GNOME session. It takes about five minutes and doesn't touch your desktop either:
 
 ```bash
 integration/session.sh python3 -m unittest discover -s integration
+```
+
+For the tests with two monitors:
+
+```bash
+TEST_MONITORS="1280x800 1024x768" integration/session.sh python3 -m unittest discover -s integration -p test_apps.py
 ```
 
 ## License

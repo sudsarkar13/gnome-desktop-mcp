@@ -1,7 +1,12 @@
 import json
+import tempfile
+import time
 import unittest
+from pathlib import Path
 from types import SimpleNamespace
 from unittest import mock
+
+from gi.repository import GioUnix
 
 import server
 from server import DesktopError
@@ -84,9 +89,9 @@ class ListElementsTests(unittest.TestCase):
         mock.patch.object(server, "windows", return_value=[open_window()]).start()
         self.addCleanup(mock.patch.stopall)
 
-    def listing(self, *controls):
+    def listing(self, *controls, **options):
         with desktop_with(app("calc", window("Calculator", *controls))):
-            return self.desktop.list_elements("calc")
+            return self.desktop.list_elements("calc", **options)
 
     def test_lists_pressable_controls_with_numbers(self):
         text = self.listing(FakeNode(name="7"), FakeNode(role="switch", name="Dark"))
@@ -112,8 +117,17 @@ class ListElementsTests(unittest.TestCase):
 
     def test_the_list_is_capped(self):
         text = self.listing(*(FakeNode(name=str(n)) for n in range(server.MAX_ELEMENTS + 50)))
-        self.assertEqual(len(text.splitlines()), server.MAX_ELEMENTS)
+        self.assertEqual(len(text.splitlines()), server.MAX_ELEMENTS + 1)
+        self.assertIn("There are more", text)
         self.assertEqual(len(self.desktop.elements), server.MAX_ELEMENTS)
+
+    def test_fields_that_need_real_typing_say_so(self):
+        text = self.listing(FakeNode(role="entry", name="Search", states=(SHOWING, EDITABLE), fillable=False))
+        self.assertEqual(text, "0 entry 'Search' (click it and use type_text)")
+
+    def test_only_controls_containing_some_text(self):
+        text = self.listing(FakeNode(name="Save as"), FakeNode(name="Open"), containing="save")
+        self.assertEqual(text, "0 button 'Save as'")
 
     def test_an_app_without_controls_says_so(self):
         self.assertIn("No controls found", self.listing(FakeNode(role="label", name="Title")))
@@ -226,6 +240,7 @@ class OpenAppTests(unittest.TestCase):
         self.gio = mock.patch.object(server, "Gio").start()
         self.asked = mock.patch.object(server, "ask", return_value=True).start()
         mock.patch.object(server, "shell").start()
+        self.launch = mock.patch.object(server, "launch").start()
         quiet_time()
         self.addCleanup(mock.patch.stopall)
 
@@ -243,20 +258,19 @@ class OpenAppTests(unittest.TestCase):
     def test_exact_name_beats_a_partial_match(self):
         pro, plain = self.apps("Calculator Pro", "Calculator")
         self.desktop.open_app("calculator")
-        plain.launch.assert_called_once_with([], None)
-        pro.launch.assert_not_called()
+        self.launch.assert_called_once_with(plain)
 
     def test_partial_name_is_enough(self):
         (files,) = self.apps("Files")
         self.desktop.open_app("fil")
-        files.launch.assert_called_once()
+        self.launch.assert_called_once_with(files)
 
     def test_hidden_apps_are_not_launched(self):
         (hidden,) = self.apps("Secret")
         hidden.should_show.return_value = False
         with self.assertRaisesRegex(DesktopError, "No installed app"):
             self.desktop.open_app("secret")
-        hidden.launch.assert_not_called()
+        self.launch.assert_not_called()
 
     def test_unknown_app(self):
         self.apps("Files")
@@ -268,7 +282,7 @@ class OpenAppTests(unittest.TestCase):
         self.asked.return_value = False
         with self.assertRaisesRegex(DesktopError, "did not allow Files"):
             self.desktop.open_app("files")
-        files.launch.assert_not_called()
+        self.launch.assert_not_called()
         self.asked.return_value = True
         self.desktop.denied.clear()
         self.desktop.open_app("files")
@@ -278,8 +292,50 @@ class OpenAppTests(unittest.TestCase):
         (claude,) = self.apps("Claude")
         with self.assertRaisesRegex(DesktopError, "off limits"):
             self.desktop.open_app("Claude")
-        claude.launch.assert_not_called()
+        self.launch.assert_not_called()
 
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class LaunchTests(unittest.TestCase):
+    """Starts a made-up app that writes its arguments and surroundings to a file."""
+
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.folder = Path(folder.name)
+        self.out = self.folder / "out"
+        self.program = self.folder / "program"
+        self.program.write_text(f'#!/bin/sh\nexec 3>&1\necho noise\n'
+                                f'echo "$@" "[$ACCESSIBILITY_ENABLED]" >"{self.out}.new"\n'
+                                f'readlink /proc/$$/fd/3 >>"{self.out}.new"\nmv "{self.out}.new" "{self.out}"\n')
+        self.program.chmod(0o755)
+
+    def run_app(self, command):
+        entry = self.folder / "test.desktop"
+        entry.write_text(f"[Desktop Entry]\nType=Application\nName=Test\nExec={command}\n")
+        server.launch(GioUnix.DesktopAppInfo.new_from_filename(str(entry)))
+        for _ in range(100):
+            if self.out.exists():
+                return self.out.read_text().splitlines()
+            time.sleep(0.05)
+        self.fail("the app was not started")
+
+    def test_a_normal_app_is_started_as_it_is(self):
+        self.assertEqual(self.run_app(f"{self.program} --new %U"), ["--new []", "/dev/null"])
+
+    def test_a_chromium_app_is_asked_for_its_controls(self):
+        (self.folder / "chrome_100_percent.pak").touch()
+        for command in (f"{self.program} --url -- %u", f"env A=1 {self.program} --url -- %u"):
+            with self.subTest(command=command):
+                self.out.unlink(missing_ok=True)
+                self.assertEqual(self.run_app(command),
+                                 ["--force-renderer-accessibility --url -- [1]", "/dev/null"])
+
+    def test_a_command_that_does_not_exist_is_no_chromium_app(self):
+        app = mock.Mock()
+        for command in ("no-such-program %U", "", None):
+            app.get_commandline.return_value = command
+            self.assertFalse(server.is_chromium(app))

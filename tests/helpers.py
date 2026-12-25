@@ -20,11 +20,15 @@ def active_desktop():
     """A Desktop that looks like it has a running session, without any portal."""
     desktop = idle_desktop()
     desktop.session = "/session"
-    desktop.node = 42
+    desktop.screens = [monitor()]
     desktop.view = (0, 0, 1000, 500, 500, 250)
     desktop.allowed = {"calc"}
     desktop.keyboard_awake = desktop.may_take_over = True
     return desktop
+
+
+def monitor(node=42, x=0, y=0, width=1366, height=768):
+    return {"node": node, "x": x, "y": y, "width": width, "height": height}
 
 
 def open_window(number=1, app="calc", title="Calculator", x=0, y=0, width=1000, height=500, **more):
@@ -59,13 +63,14 @@ class FakeNode:
     """Stands in for an Atspi.Accessible."""
 
     def __init__(self, role="button", name="", states=(Atspi.StateType.SHOWING,),
-                 actions=1, children=(), description=""):
+                 actions=1, children=(), description="", fillable=True):
         self.role = role
         self.name = name
         self.states = states
         self.actions = actions
         self.kids = list(children)
         self.description = description
+        self.fillable = fillable
 
     def get_name(self):
         return self.name
@@ -84,6 +89,9 @@ class FakeNode:
 
     def get_action_iface(self):
         return None if self.actions is None else FakeActions(self.actions)
+
+    def get_editable_text_iface(self):
+        return self.fillable or None
 
     def get_relation_set(self):
         return []

@@ -5,9 +5,10 @@ from unittest import mock
 import server
 from server import DesktopError, KEYS
 
-from .helpers import active_desktop, idle_desktop, open_window, quiet_time
+from .helpers import active_desktop, idle_desktop, monitor, open_window, quiet_time
 
 MOTION = "NotifyPointerMotionAbsolute"
+BACK = "NotifyPointerMotion"
 BUTTON = "NotifyPointerButton"
 AXIS = "NotifyPointerAxisDiscrete"
 KEY = "NotifyKeyboardKeysym"
@@ -30,7 +31,8 @@ class InputTestCase(unittest.TestCase):
     def fake_shell(self, method, signature=None, *args):
         self.shell_calls.append((method, args))
         if method == "Pointer":
-            return self.user_pointer
+            moved = [call.args[3:] for call in self.notify.call_args_list if call.args[0] == MOTION]
+            return moved[-1] if moved and self.user_pointer else self.user_pointer
         if method == "Windows":
             return (json.dumps(self.windows),)
         if method in ("At", "Focus"):
@@ -65,17 +67,34 @@ class CoordinateTests(InputTestCase):
                     self.desktop._point(x, y)
 
 
+class MonitorTests(InputTestCase):
+    def setUp(self):
+        super().setUp()
+        self.desktop.screens = [monitor(42), monitor(43, x=1366, y=100)]
+
+    def test_each_monitor_counts_from_its_own_corner(self):
+        self.desktop._warp(1366, 100)
+        self.desktop._warp(1365, 100)
+        self.assertEqual(self.sent(MOTION), [(43, 0, 0), (42, 1365, 100)])
+
+    def test_a_monitor_that_is_not_shared_is_out_of_reach(self):
+        with self.assertRaisesRegex(DesktopError, "does not share"):
+            self.desktop._warp(1400, 50)
+        self.assertEqual(self.sent(MOTION), [])
+
+
 class ClickTests(InputTestCase):
     def test_click_moves_presses_and_puts_the_pointer_back(self):
         self.desktop.click(100, 50)
-        self.assertEqual(self.sent(MOTION), [(42, 200, 100)] * 2 + [(42, 10.0, 20.0)])
+        self.assertEqual(self.sent(MOTION), [(42, 200, 100)] * 2)
+        self.assertEqual(self.sent(BACK), [(-190, -80)])
         self.assertEqual(self.sent(BUTTON), [(LEFT, 1), (LEFT, 0)])
         self.assertIn(("Point", (0, 200, 100, False)), self.shell_calls)
 
     def test_pointer_is_not_moved_back_if_its_position_is_unknown(self):
         self.user_pointer = None
         self.desktop.click(100, 50)
-        self.assertEqual(self.sent(MOTION), [(42, 200, 100)] * 2)
+        self.assertEqual(self.sent(BACK), [])
 
     def test_right_button(self):
         self.desktop.click(1, 1, button="right")
@@ -336,7 +355,7 @@ class ScrollTests(InputTestCase):
 
     def test_pointer_is_put_back_afterwards(self):
         self.desktop.scroll(1, 1, "down")
-        self.assertEqual(self.sent(MOTION)[-1], (42, 10.0, 20.0))
+        self.assertEqual(len(self.sent(BACK)), 1)
 
 
 class KeyboardTests(InputTestCase):

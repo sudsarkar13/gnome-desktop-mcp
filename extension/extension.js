@@ -54,6 +54,8 @@ const IFACE = `
       <arg type="s" direction="out" name="path"/>
     </method>
     <method name="Screen">
+      <arg type="i" direction="in" name="x"/>
+      <arg type="i" direction="in" name="y"/>
       <arg type="s" direction="out" name="screen"/>
       <arg type="s" direction="out" name="wallpaper"/>
     </method>
@@ -83,8 +85,10 @@ const GLOW_PAD = 30;
 const CARD_WIDTH = 320;
 const CARD_HEIGHT = 220;
 const CARD_CURSOR = 22;
-// how long a window that opens can be Claude's doing
-const KEEP_FOCUS_US = 5000000;
+// how long after an action a window that opens can be Claude's doing, and how long
+// it and the app being used are kept from taking the keyboard once they try
+const OPENING_US = 15000000;
+const KEEP_FOCUS_US = 3000000;
 const GLIDE_MS = 400;
 // tip of the arrow inside cursor.svg
 const HOTSPOT_X = 5;
@@ -199,7 +203,10 @@ export default class ComputerUseExtension extends Extension {
         const {display} = global;
         this._signals = [
             display.connect('restacked', () => this._placeNotice()),
-            display.connect('window-created', (_display, window) => this._keep?.opened.add(window)),
+            display.connect('window-created', (_display, window) => {
+                if (this._keep && GLib.get_monotonic_time() < this._keep.since + OPENING_US)
+                    this._keep.opened.set(window, null);
+            }),
             display.connect('notify::focus-window', () => {
                 this._giveFocusBack();
                 this._placeCard();
@@ -269,14 +276,15 @@ export default class ComputerUseExtension extends Extension {
             this._showInCard(this._windows().find(w => w.get_stable_sequence() === id) ?? null);
     }
 
-    // A window that opens in the next moments must not take the keyboard from you.
+    // The app being used and windows that open because of it must not take the keyboard
+    // from you in the next moments.
     KeepFocus() {
         if (this._takenOver)
             return;
         this._keep = {
             window: global.display.focus_window,
-            until: GLib.get_monotonic_time() + KEEP_FOCUS_US,
-            opened: new Set(),
+            since: GLib.get_monotonic_time(),
+            opened: new Map(this._keep?.opened),
         };
     }
 
@@ -303,11 +311,15 @@ export default class ComputerUseExtension extends Extension {
     // What a click at this point would reach. Anything that isn't a window belongs
     // to GNOME itself: the panels, notifications and dialogs.
     At(x, y) {
+        const window = this._windowAt(x, y);
+        return JSON.stringify(window ? {id: window.get_stable_sequence(), ...this._app(window)} : SHELL);
+    }
+
+    _windowAt(x, y) {
         let actor = global.stage.get_actor_at_pos(Clutter.PickMode.REACTIVE, x, y);
         while (actor && !(actor instanceof Meta.WindowActor))
             actor = actor.get_parent();
-        const window = actor?.meta_window;
-        return JSON.stringify(window ? {id: window.get_stable_sequence(), ...this._app(window)} : SHELL);
+        return actor?.meta_window;
     }
 
     // What typing would reach.
@@ -347,9 +359,8 @@ export default class ComputerUseExtension extends Extension {
     // Only the parts of private windows and the notice that are really visible: where
     // another window covers them there is nothing to hide, and that window is kept.
     Masked() {
-        const {x: left, y: top, width: across, height: down} = Main.layoutManager.primaryMonitor;
         if (Main.overview.visible || Main.modalCount || Main.messageTray._banner)
-            return JSON.stringify([[left, top, across, down]]);
+            return JSON.stringify([[0, 0, global.screen_width, global.screen_height]]);
         const windows = this._windows();
         const above = window => windows.slice(windows.indexOf(window) + 1)
             .filter(w => !w.minimized).map(w => w.get_frame_rect());
@@ -393,7 +404,7 @@ export default class ComputerUseExtension extends Extension {
         return path;
     }
 
-    // The whole screen as a PNG file, drawn with only the top bar and the apps you
+    // The monitor at this position as a PNG file, drawn with only the top bar and the apps you
     // allowed. The chat window, other apps, notifications, menus and the overview are
     // switched off for that one draw, so what lies under them shows instead.
     // The draw finishes before anything is shown again, so you never see a flicker.
@@ -401,10 +412,14 @@ export default class ComputerUseExtension extends Extension {
     // leaves a transparent gap. The wallpaper comes as a second file, drawn on its
     // own, for the caller to put under the first. Both files are for the caller to
     // read and delete.
-    ScreenAsync(_params, invocation) {
+    ScreenAsync([x, y], invocation) {
         const reply = (screen, wallpaper) =>
             invocation.return_value(new GLib.Variant('(ss)', [screen, wallpaper]));
-        const monitor = Main.layoutManager.primaryMonitor;
+        const monitor = Main.layoutManager.monitors.find(m => m.x === x && m.y === y);
+        if (!monitor) {
+            reply('', '');
+            return;
+        }
         const rect = new Mtk.Rectangle({
             x: monitor.x,
             y: monitor.y,
@@ -526,10 +541,32 @@ export default class ComputerUseExtension extends Extension {
 
     _giveFocusBack() {
         const window = global.display.focus_window;
-        if (!this._keep?.opened.delete(window) || GLib.get_monotonic_time() > this._keep.until)
+        if (!this._keep || !window || window === this._keep.window)
             return;
-        if (this._windows().includes(this._keep.window))
+        const {opened, since} = this._keep;
+        const now = GLib.get_monotonic_time();
+        // a slow app takes a while from creating its window to showing it
+        if (opened.get(window) === null)
+            opened.set(window, now);
+        const start = opened.get(window) ?? (window === this._watched ? since : 0);
+        // a dialog of the window you are in belongs in front of it
+        if (now > start + KEEP_FOCUS_US || this._youSwitched() ||
+            window.get_transient_for() === this._keep.window) {
+            opened.delete(window);
+            this._keep.window = window;
+        } else if (this._windows().includes(this._keep.window)) {
             Main.activateWindow(this._keep.window);
+        }
+    }
+
+    // Whether the window with the keyboard changed because of you: with the mouse on
+    // it, or through a shortcut, the overview or the dock.
+    _youSwitched() {
+        const {BUTTON1_MASK, MOD1_MASK, MOD4_MASK} = Clutter.ModifierType;
+        const [x, y, held] = global.get_pointer();
+        const justNow = global.backend.get_core_idle_monitor().get_idletime() < 500;
+        return (held & (BUTTON1_MASK | MOD1_MASK | MOD4_MASK)) !== 0 || Main.overview.visible ||
+            Main.actionMode !== Shell.ActionMode.NORMAL || justNow && !this._windowAt(x, y);
     }
 
     // bottom to top
@@ -689,15 +726,16 @@ export default class ComputerUseExtension extends Extension {
         };
     }
 
-    // centred in the chat window as it really is, above its input area
+    // centred in the chat window, above its input area, or at the top of the screen if
+    // there is no chat window
     _noticeRect() {
-        const compact = this._claudeRect ?? this._compactRect(
-            Main.layoutManager.getWorkAreaForMonitor(Main.layoutManager.primaryIndex));
+        const chat = this._claudeRect;
+        const area = chat ?? Main.layoutManager.getWorkAreaForMonitor(Main.layoutManager.primaryIndex);
         const [, width] = this._notice.get_preferred_width(-1);
         const [, height] = this._notice.get_preferred_height(width);
         return {
-            x: Math.round(compact.x + compact.width / 2 - width / 2),
-            y: compact.y + compact.height - INPUT_HEIGHT - NOTICE_GAP - height,
+            x: Math.round(area.x + area.width / 2 - width / 2),
+            y: chat ? area.y + area.height - INPUT_HEIGHT - NOTICE_GAP - height : area.y + MARGIN,
             width,
             height,
         };

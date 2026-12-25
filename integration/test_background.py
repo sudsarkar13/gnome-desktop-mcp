@@ -1,8 +1,8 @@
 import time
 
 from support import (
-    KEYBOARD, DesktopTestCase, ToolError, evaluate, extension, find_window, in_front, press_escape,
-    use_window, wait_for)
+    KEYBOARD, DesktopTestCase, ToolError, alt_tab, evaluate, extension, find_window, in_front,
+    press_escape, use_window, wait_for)
 
 GREEN, BLUE, RED = "#00ff00", "#0000ff", "#ff0000"
 
@@ -31,7 +31,6 @@ class WorkingBehindTests(BackgroundTestCase):
     def tearDown(self):
         self.assertEqual(in_front(), "Blue")
         self.assertEqual(self.user(), [])
-        super().tearDown()
 
     def test_controls_work_without_bringing_the_app_forward(self):
         before = place("Claude")
@@ -68,6 +67,41 @@ class WorkingBehindTests(BackgroundTestCase):
         self.server("open_app", name="Calculator")
         wait_for(lambda: evaluate(f"!!{find_window('Calculator')}"))
         time.sleep(1)
+
+    def test_the_app_cannot_push_itself_forward(self):
+        come_forward = f"{find_window('Green')}.activate(global.get_current_time()); 0"
+        self.server("press", element=self.server.element("Green", "Go"))
+        for _ in range(3):
+            evaluate(come_forward)
+            time.sleep(0.2)
+            self.assertEqual(in_front(), "Blue")
+
+    def test_the_user_can_always_switch(self):
+        self.server("press", element=self.server.element("Green", "Go"))
+        use_window("Green")
+        self.assertEqual(in_front(), "Green")
+        use_window("Blue")
+
+    def test_the_user_can_switch_with_alt_tab(self):
+        use_window("Green")
+        use_window("Blue")
+        self.server("press", element=self.server.element("Green", "Go"))
+        alt_tab()
+        wait_for(lambda: in_front() == "Green")
+        time.sleep(0.5)
+        self.assertEqual(in_front(), "Green")
+        use_window("Blue")
+        self.assertEqual(self.user(), ["key Alt_L"])
+        self.user = list  # that key was the user's own
+
+    def test_the_keyboard_goes_back_to_the_window_the_user_is_in_now(self):
+        self.window("test.white", "White", 600, 400, "#ffffff")
+        self.server("press", element=self.server.element("Green", "Go"))
+        use_window("White")
+        evaluate(f"{find_window('Green')}.activate(global.get_current_time()); 0")
+        time.sleep(0.5)
+        self.assertEqual(in_front(), "White")
+        use_window("Blue")
 
     def test_the_card_shows_the_app(self):
         self.assertFalse(self.card())

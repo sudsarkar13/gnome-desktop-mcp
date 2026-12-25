@@ -14,7 +14,7 @@ from .helpers import idle_desktop
 
 METHODS = {
     "start_session": "start", "stop_session": "stop", "open_app": "open_app",
-    "list_windows": "list_windows", "screenshot": "screenshot",
+    "list_windows": "list_windows", "screenshot": "screenshot", "zoom": "zoom",
     "list_elements": "list_elements", "press": "press", "set_text": "set_text",
     "click": "click", "move_mouse": "move_mouse", "drag": "drag", "scroll": "scroll",
     "type_text": "type_text", "press_key": "press_key",
@@ -151,7 +151,7 @@ class ToolDefinitionTests(unittest.TestCase):
             name = tool["name"]
             with self.subTest(tool=name):
                 desktop = mock.MagicMock()
-                desktop.screenshot.return_value = (b"png", (10, 5))
+                desktop.screenshot.return_value = desktop.zoom.return_value = (b"png", (10, 5))
                 desktop.start.return_value = desktop.stop.return_value = "ok"
                 server.run_tool(desktop, name, sample_arguments(tool))
                 self.assertTrue(getattr(desktop, METHODS[name]).called)

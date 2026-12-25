@@ -231,7 +231,7 @@ class SessionTests(DesktopTestCase):
 
         refused("Begin")
         self.server("start_session")
-        for call in (("Begin",), ("Windows",), ("Screen",), ("Focus",), ("End",)):
+        for call in (("Begin",), ("Windows",), ("Screen", "(ii)", 0, 0), ("Focus",), ("End",)):
             refused(*call)
         self.server("stop_session")
         refused("Begin")

@@ -18,6 +18,8 @@ import json
 import os
 import secrets
 import select
+import shlex
+import shutil
 import subprocess
 import sys
 import time
@@ -44,13 +46,14 @@ STORE_PATH = "/org/freedesktop/impl/portal/PermissionStore"
 NOTIFICATIONS = "org.freedesktop.Notifications"
 NOTIFICATIONS_PATH = "/org/freedesktop/Notifications"
 
-VERSION = "0.7.0"
+VERSION = "0.8.0"
 # held on the session bus while a session runs, so only one chat uses the desktop
 LOCK = "local.ComputerUse.Session"
 
 TOKEN_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "restore_token")
 
 MAX_SIDE = 1366  # longest side of a screenshot, in pixels
+MAX_ZOOM = 4
 MAX_TEXT = 2000  # longest string one type_text call will enter
 MAX_ELEMENTS = 200
 USER_IDLE = 1.0  # seconds without input before the real mouse and keyboard are used
@@ -256,6 +259,35 @@ def warning(app):
     return ""
 
 
+# -- starting apps -------------------------------------------------------
+
+def is_chromium(app):
+    """Browsers and Electron apps, by a file they all bring along."""
+    command = [part for part in shlex.split(app.get_commandline() or "") if part != "env" and "=" not in part]
+    path = os.path.realpath(shutil.which(command[0]) or "") if command else ""
+    folder = os.path.dirname(path)
+    return any(os.path.exists(os.path.join(place, "chrome_100_percent.pak"))
+               for place in (folder, os.path.dirname(folder)))
+
+
+def launch(app):
+    context = Gio.AppLaunchContext()
+    if is_chromium(app):
+        # they only offer their controls when started like this
+        context.setenv("ACCESSIBILITY_ENABLED", "1")
+        program = shlex.split(app.get_commandline())
+        program = next(part for part in program if part != "env" and "=" not in part)
+        entry = GLib.KeyFile()
+        entry.load_from_file(app.get_filename(), GLib.KeyFileFlags.NONE)
+        command = entry.get_string("Desktop Entry", "Exec")
+        entry.set_string("Desktop Entry", "Exec",
+                         command.replace(program, f"{program} --force-renderer-accessibility", 1))
+        app = GioUnix.DesktopAppInfo.new_from_keyfile(entry)
+    # our own output is the connection to the client, so the app must not write to it
+    app.launch_uris_as_manager(
+        [], context, GLib.SpawnFlags.SEARCH_PATH | GLib.SpawnFlags.STDOUT_TO_DEV_NULL, None, None, None, None)
+
+
 # -- GNOME extension -----------------------------------------------------
 
 def shell(method, signature=None, *args):
@@ -304,12 +336,14 @@ def visible_windows():
     return [w for w in windows() if not off_limits(w["app"])]
 
 
-def hide_private(image, ratio):
+def hide_private(image, screen):
     """Blank out the areas the extension says must stay private."""
+    ratio = image.get_width() / screen["width"]
     reply = shell("Masked")
     if reply is None:
         raise DesktopError("The extension ended this session. Call stop_session and then start_session.")
     for x, y, width, height in json.loads(reply[0]):
+        x, y = x - screen["x"], y - screen["y"]
         left, top = max(0, round(x * ratio)), max(0, round(y * ratio))
         right = min(image.get_width(), round((x + width) * ratio))
         bottom = min(image.get_height(), round((y + height) * ratio))
@@ -376,8 +410,8 @@ class Desktop:
         self.pipeline = None
         self.sink = None
         self.frame = None
-        self.node = None
-        self.screen_size = None  # logical size that pointer events use
+        self.screens = []  # the monitors the user shares
+        self.picture = None  # the last screenshot at full size
         self.view = None  # screen area and size of the last screenshot
         self.view_window = None  # the window it shows, or None for the screen
         self.elements = []
@@ -470,7 +504,7 @@ class Desktop:
             self._request(REMOTE, "SelectDevices", "(oa{sv})", [self.session], devices)
             self._request(SCREENCAST, "SelectSources", "(oa{sv})", [self.session], {
                 "types": GLib.Variant("u", 1),  # whole monitor
-                "multiple": GLib.Variant("b", False),
+                "multiple": GLib.Variant("b", True),
                 "cursor_mode": GLib.Variant("u", 2),  # draw cursor into frames
             })
             # Shows the dialog to the user, unless permission was saved earlier.
@@ -482,8 +516,11 @@ class Desktop:
                 raise DesktopError("No screen was shared.")
             if started.get("restore_token"):
                 save_token(started["restore_token"])
-            self.node, properties = started["streams"][0]
-            self.screen_size = properties.get("size")
+            for node, properties in started["streams"]:
+                x, y = properties.get("position", (0, 0))
+                width, height = properties["size"]
+                self.screens.append({"node": node, "x": x, "y": y, "width": width, "height": height})
+            self.screens.sort(key=lambda screen: (screen["x"], screen["y"]))
             self._start_capture()
             if shell("Begin") is None:
                 raise DesktopError("The GNOME extension did not accept the session. Try again.")
@@ -503,7 +540,7 @@ class Desktop:
         )
         fd = fds.get(reply.unpack()[0])
         self.pipeline = Gst.parse_launch(
-            f"pipewiresrc fd={fd} path={self.node} always-copy=true keepalive-time=200 "
+            f"pipewiresrc fd={fd} path={self.screens[0]['node']} always-copy=true keepalive-time=200 "
             "! videoconvert ! video/x-raw,format=RGBx "
             "! appsink name=sink max-buffers=1 drop=true sync=false"
         )
@@ -534,7 +571,8 @@ class Desktop:
         if self.pipeline:
             self.pipeline.set_state(Gst.State.NULL)
         self.session = self.pipeline = self.sink = self.frame = None
-        self.node = self.screen_size = self.view = self.view_window = None
+        self.picture = self.view = self.view_window = None
+        self.screens = []
         self.keyboard_awake = self.taken_over = False
         self.elements = []
         if self.locked:
@@ -595,13 +633,20 @@ class Desktop:
             for w in visible_windows()
         )
 
-    def _screen_picture(self):
-        """The whole screen without Claude's window and the apps that aren't allowed."""
+    def _screen_picture(self, monitor):
+        """A whole monitor without Claude's window and the apps that aren't allowed."""
+        if not 1 <= monitor <= len(self.screens):
+            raise DesktopError(f"There is no monitor {monitor}. The user shares {len(self.screens)}.")
+        screen = self.screens[monitor - 1]
         time.sleep(0.4)  # let the screen settle after the last action
-        reply = shell("Screen")
+        reply = shell("Screen", "(ii)", screen["x"], screen["y"])
         if reply and reply[0]:
-            return self._drawn_screen(*reply)
-        return self._streamed_screen()
+            image = self._drawn_screen(*reply)
+        elif monitor == 1:
+            image = self._streamed_screen(screen)
+        else:
+            raise DesktopError("Could not capture that monitor.")
+        return image, (screen["x"], screen["y"], screen["width"], screen["height"])
 
     def _drawn_screen(self, screen, wallpaper):
         """The extension draws the screen without the private windows, leaving gaps
@@ -615,9 +660,9 @@ class Desktop:
         width, height = image.get_width(), image.get_height()
         on_top.composite(image, 0, 0, width, height, 0, 0, 1, 1,
                          GdkPixbuf.InterpType.NEAREST, 255)
-        return image, (0, 0, *(self.screen_size or (width, height)))
+        return image
 
-    def _streamed_screen(self):
+    def _streamed_screen(self, screen):
         """If the extension can't draw the screen, private areas are blanked out instead."""
         sample = self.sink.emit("try-pull-sample", 3 * Gst.SECOND)
         self.frame = sample or self.frame
@@ -631,11 +676,8 @@ class Desktop:
         loader.close()
         image = loader.get_pixbuf()
 
-        width, height = image.get_width(), image.get_height()
-        if not self.screen_size:
-            self.screen_size = (width, height)
-        hide_private(image, width / self.screen_size[0])
-        return image, (0, 0, *self.screen_size)
+        hide_private(image, screen)
+        return image
 
     def _window_picture(self, window):
         """One window as the compositor draws it alone, so nothing covering it shows."""
@@ -654,20 +696,37 @@ class Desktop:
             os.unlink(reply[0])
         return image, (area["x"], area["y"], area["width"], area["height"])
 
-    def screenshot(self, window=None):
+    def screenshot(self, window=None, monitor=1):
         self._require()
         if window is None:
-            image, view = self._screen_picture()
+            image, view = self._screen_picture(monitor)
         else:
             image, view = self._window_picture(window)
 
         scale = min(1.0, MAX_SIDE / max(image.get_width(), image.get_height()))
         size = (round(image.get_width() * scale), round(image.get_height() * scale))
+        self.picture = image
         if scale < 1:
             image = image.scale_simple(*size, GdkPixbuf.InterpType.BILINEAR)
         _, data = image.save_to_bufferv("png", [], [])
         self.view = (*view, *size)
         self.view_window = window
+        return data, size
+
+    def zoom(self, x, y, width, height):
+        """Part of the last screenshot, without the loss from scaling it down."""
+        self._require()
+        self._point(x, y)
+        shot_width, shot_height = self.view[4:]
+        width, height = min(width, shot_width - x), min(height, shot_height - y)
+        if width < 1 or height < 1:
+            raise DesktopError("The area to zoom into is empty.")
+        across, down = self.picture.get_width() / shot_width, self.picture.get_height() / shot_height
+        part = self.picture.new_subpixbuf(int(x * across), int(y * down),
+                                          max(1, int(width * across)), max(1, int(height * down)))
+        scale = min(MAX_ZOOM, MAX_SIDE / max(part.get_width(), part.get_height()))
+        size = (max(1, round(part.get_width() * scale)), max(1, round(part.get_height() * scale)))
+        _, data = part.scale_simple(*size, GdkPixbuf.InterpType.BILINEAR).save_to_bufferv("png", [], [])
         return data, size
 
     def _window_of(self, app):
@@ -685,11 +744,12 @@ class Desktop:
             return window["app"], window["name"]
         return app.get_name(), app.get_name()
 
-    def list_elements(self, app):
+    def list_elements(self, app, containing=""):
         self._require()
         apps = find_apps(app)
         if not apps:
-            raise DesktopError(f"No app matching {app!r} offers its controls.")
+            raise DesktopError(f"No app matching {app!r} offers its controls. "
+                               "If it is still starting, try again in a moment.")
         for match in apps:
             self._need(*self._identify(match))
         window = self._window_of(apps[-1])
@@ -705,14 +765,23 @@ class Desktop:
                 role = node.get_role_name()
                 if role not in PRESSABLE and not states.contains(Atspi.StateType.EDITABLE):
                     continue
+                if containing.lower() not in label(node).lower():
+                    continue
                 note = " (on)" if states.contains(Atspi.StateType.CHECKED) else ""
-                if not (can_press(node) or states.contains(Atspi.StateType.EDITABLE)):
+                if states.contains(Atspi.StateType.EDITABLE):
+                    if not node.get_editable_text_iface():
+                        note += " (click it and use type_text)"
+                elif not can_press(node):
                     note += " (mouse only)"
                 lines.append(f"{len(self.elements)} {role} {label(node)!r}{note}")
                 self.elements.append(node)
                 if len(self.elements) == MAX_ELEMENTS:
+                    lines.append("There are more. Use containing to narrow them down.")
                     return "\n".join(lines)
-        return "\n".join(lines) or "No controls found. Use screenshot and click."
+        return "\n".join(lines) or (
+            "No controls found. Browsers and Electron apps only offer them when open_app started "
+            "them, so ask the user whether you may close and open it again. Otherwise use "
+            "screenshot and click.")
 
     # -- acting without the mouse ----------------------------------------
 
@@ -728,7 +797,7 @@ class Desktop:
             raise DesktopError(f"No installed app matches {name!r}.")
         self._need((app.get_id() or app.get_name()).removesuffix(".desktop"), app.get_name())
         shell("KeepFocus")
-        app.launch([], None)
+        launch(app)
         time.sleep(2)
 
     def _element(self, element):
@@ -855,7 +924,13 @@ class Desktop:
         self._need_typing(focus["app"], focus["name"])
 
     def _warp(self, x, y):
-        self._notify("NotifyPointerMotionAbsolute", "(oa{sv}udd)", self.node, x, y)
+        for screen in self.screens:
+            left, top = x - screen["x"], y - screen["y"]
+            if 0 <= left < screen["width"] and 0 <= top < screen["height"]:
+                self._notify("NotifyPointerMotionAbsolute", "(oa{sv}udd)", screen["node"], left, top)
+                return
+        raise DesktopError("That point is on a monitor the user does not share. They can choose "
+                           "monitors again after server.py --revoke.")
 
     def move(self, x, y):
         self._require()
@@ -877,7 +952,9 @@ class Desktop:
         finally:
             if before and self.session:
                 time.sleep(0.15)
-                self._warp(*before)
+                now = shell("Pointer")
+                if now:
+                    self._notify("NotifyPointerMotion", "(oa{sv}dd)", before[0] - now[0], before[1] - now[1])
 
     def _button(self, button, pressed):
         self._notify("NotifyPointerButton", "(oa{sv}iu)", BUTTONS[button], int(pressed))
@@ -997,8 +1074,8 @@ use them only when an app offers no controls. The first one asks the user, and
 puts the windows of other apps away until stop_session. They wait while the user
 is typing or moving the mouse. The user can press Esc to stop you at any time.
 
-screenshot shows the whole screen, or one window when given an id from
-list_windows. Coordinates are pixels in the latest screenshot. Check the result
+screenshot shows a whole monitor, or one window when given an id from
+list_windows. zoom enlarges part of it, for small text. Coordinates are pixels in the latest screenshot. Check the result
 after acting. Prefer a screenshot of the window you are working on over the whole
 screen. Claude's own window never appears in a screenshot: a whole-screen shot
 shows what lies under it, and a window screenshot shows the whole window even
@@ -1048,13 +1125,21 @@ TOOLS = [
          {"name": {"type": "string"}}),
     tool("list_windows", "List open windows and their ids.",
          {"readOnlyHint": True, "destructiveHint": False, "idempotentHint": True, "openWorldHint": True}),
-    tool("screenshot", "Capture the whole screen, or just one window.",
+    tool("screenshot", "Capture a whole monitor, or just one window.",
          {"readOnlyHint": True, "destructiveHint": False, "idempotentHint": True, "openWorldHint": True},
-         {"window": {"type": "integer", "description": "Id from list_windows"}}, []),
+         {"window": {"type": "integer", "description": "Id from list_windows"},
+          "monitor": {"type": "integer", "minimum": 1, "description": "From left to right, 1 if left out"}},
+         []),
+    tool("zoom",
+         "Enlarge an area of the latest screenshot. Its pixels still count for click.",
+         {"readOnlyHint": True, "destructiveHint": False, "idempotentHint": True, "openWorldHint": True},
+         {**XY, "width": {"type": "integer", "minimum": 1}, "height": {"type": "integer", "minimum": 1}}),
     tool("list_elements",
          "List the buttons, switches and fields an app offers.",
          {"readOnlyHint": True, "destructiveHint": False, "idempotentHint": True, "openWorldHint": True},
-         {"app": {"type": "string", "description": "Part of the app name or window title"}}),
+         {"app": {"type": "string", "description": "Part of the app name or window title"},
+          "containing": {"type": "string", "description": "Only controls with this in their label"}},
+         ["app"]),
     tool("press", "Press a control without using the user's mouse.",
          {"readOnlyHint": False, "destructiveHint": True, "idempotentHint": False, "openWorldHint": True},
          ELEMENT),
@@ -1097,11 +1182,12 @@ def run_tool(desktop, name, args):
         return text(desktop.start())
     if name == "stop_session":
         return text(desktop.stop())
-    if name == "screenshot":
-        data, (width, height) = desktop.screenshot(**args)
+    if name in ("screenshot", "zoom"):
+        data, (width, height) = getattr(desktop, name)(**args)
         return [
             {"type": "image", "data": base64.b64encode(data).decode(), "mimeType": "image/png"},
-            {"type": "text", "text": f"Screenshot is {width}x{height}."},
+            {"type": "text", "text": f"Screenshot is {width}x{height}."} if name == "screenshot" else
+            {"type": "text", "text": "Enlarged. Coordinates still count in the screenshot, not in this."},
         ]
     if name == "list_windows":
         return text(desktop.list_windows())

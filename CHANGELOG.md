@@ -1,5 +1,21 @@
 # Changelog
 
+## 0.8.0 - 2026-12-25
+
+More apps
+
+- Browsers and Electron apps, such as Chrome and VS Code, now offer their buttons when `open_app` starts them, including those of the web page. Text fields still need real typing. This only affects apps started that way and changes no settings. An app that is already running has to be closed first.
+- `list_elements` can be narrowed down with `containing`, for pages with many controls.
+- New tool `zoom` enlarges a part of the last screenshot, for small text on large screens.
+- Several monitors: choose which ones to share in GNOME's dialog, and pass `monitor` to `screenshot`. Clicks work on each of them. If you allowed a single screen before, that stays so until you revoke the permission and choose again.
+
+Fixes
+
+- Clicks land in the right place when the shared monitor is not the leftmost one.
+- Apps started by `open_app` can no longer disturb the connection by printing messages.
+- An app that is slow to start or asks for the keyboard several times, as Chrome does, no longer gets it while you are working in another window. If you changed windows in the meantime, the keyboard stays with the one you are in now.
+- Without a chat window, for example when working from a terminal, the notice is shown at the top of the screen instead of in the middle.
+
 ## 0.7.0 - 2026-12-25
 
 Using your mouse and keyboard

@@ -124,9 +124,9 @@ def find_window(title):
 
 
 def use_window(title):
-    """What a person does by clicking on a window."""
-    evaluate(f"Main.activateWindow({find_window(title)}); 0")
-    time.sleep(0.5)
+    """Switch to a window the way a person does in the overview."""
+    evaluate(f"Main.overview.show(); Main.activateWindow({find_window(title)}); 0")
+    wait_for(lambda: not evaluate("Main.overview.visible"))
 
 
 def open_menu(program):
@@ -160,6 +160,14 @@ def press_escape():
     evaluate(KEYBOARD + "tap(Clutter.KEY_Escape); 0")
 
 
+def alt_tab():
+    evaluate(KEYBOARD + "tap(Clutter.KEY_Shift_L); 0")
+    time.sleep(0.3)
+    for key, state in (("Alt_L", 1), ("Tab", 1), ("Tab", 0), ("Alt_L", 0)):
+        evaluate(KEYBOARD + f"keyboard.notify_keyval(GLib.get_monotonic_time(), Clutter.KEY_{key}, {state}); 0")
+        time.sleep(0.1)
+
+
 def stop_sharing():
     """Press the stop button in the top bar."""
     evaluate("Main.panel.statusArea.screenSharing._stopSharing(); 0")
@@ -185,9 +193,12 @@ class DesktopTestCase(unittest.TestCase):
         self.answer("Allow")
         self.programs = []
         self.run_program(HERE / "user.py")
+        evaluate("Main.overview.hide(); 0")  # GNOME starts in it
+        wait_for(lambda: not evaluate("Main.overview.visible"))
         self.server = Server()
+        self.addCleanup(self.clean_up)  # runs even if the rest of a setUp fails
 
-    def tearDown(self):
+    def clean_up(self):
         self.server.close()
         for program in self.programs:
             program.kill()
@@ -206,7 +217,8 @@ class DesktopTestCase(unittest.TestCase):
         log = FOLDER / app_id
         log.unlink(missing_ok=True)
         program = self.run_program(HERE / "fake_window.py", app_id, title, str(width), str(height), colour)
-        time.sleep(1.5)
+        wait_for(lambda: evaluate(f"!!{find_window(title)}"))
+        time.sleep(1)
         return program, lambda: log.read_text().splitlines() if log.exists() else []
 
     def answer(self, text):

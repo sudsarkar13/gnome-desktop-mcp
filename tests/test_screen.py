@@ -13,7 +13,7 @@ from gi.repository import GdkPixbuf, Gst
 import server
 from server import DesktopError
 
-from .helpers import active_desktop, open_window, quiet_time
+from .helpers import active_desktop, monitor, open_window, quiet_time
 
 
 def make_frame(width, height, fill=0):
@@ -82,7 +82,6 @@ class ScreenshotTests(unittest.TestCase):
     def setUp(self):
         self.desktop = active_desktop()
         # a 2x screen: 1366x768 logical pixels, 2732x1536 in the frame
-        self.desktop.screen_size = (1366, 768)
         self.desktop.sink = FakeSink(make_frame(2732, 1536))
         self.masked = []
         self.captured = []
@@ -170,6 +169,38 @@ class ScreenshotTests(unittest.TestCase):
         self.assertEqual(size, (1366, 768))
 
 
+class ZoomTests(unittest.TestCase):
+    def setUp(self):
+        self.desktop = active_desktop()
+        # a screenshot of 1000x500, scaled down from a picture twice that size
+        self.desktop.view = (0, 0, 1000, 500, 1000, 500)
+        self.desktop.picture = GdkPixbuf.Pixbuf.new(GdkPixbuf.Colorspace.RGB, False, 8, 2000, 1000)
+        self.desktop.picture.fill(0xFFFFFFFF)
+        self.desktop.picture.new_subpixbuf(400, 200, 200, 100).fill(server.MASK_COLOR)
+
+    def test_shows_that_part_at_full_size_or_larger(self):
+        data, size = self.desktop.zoom(200, 100, 100, 50)
+        self.assertEqual(size, (800, 400))
+        self.assertEqual({pixel(data, 1, 1), pixel(data, 798, 398)}, {HIDDEN})
+        self.assertEqual(self.desktop.zoom(0, 0, 1000, 500)[1], (1366, 683))
+
+    def test_coordinates_still_belong_to_the_screenshot(self):
+        self.desktop.zoom(200, 100, 100, 50)
+        self.assertEqual(self.desktop._point(200, 100), (200, 100))
+
+    def test_an_area_over_the_edge_is_cut_off(self):
+        self.assertEqual(self.desktop.zoom(900, 400, 500, 500)[1], (800, 800))
+
+    def test_nothing_to_zoom_into(self):
+        with self.assertRaisesRegex(DesktopError, "outside"):
+            self.desktop.zoom(1000, 0, 10, 10)
+        with self.assertRaisesRegex(DesktopError, "empty"):
+            self.desktop.zoom(0, 0, 0, 10)
+        self.desktop.view = None
+        with self.assertRaisesRegex(DesktopError, "Take a screenshot first"):
+            self.desktop.zoom(0, 0, 10, 10)
+
+
 def save_screen(width, height, gap):
     """A PNG like the extension's screen picture: red, with a transparent gap."""
     image = GdkPixbuf.Pixbuf.new(GdkPixbuf.Colorspace.RGB, True, 8, width, height)
@@ -188,10 +219,10 @@ class DrawnScreenTests(unittest.TestCase):
 
     def setUp(self):
         self.desktop = active_desktop()
-        self.desktop.screen_size = (1366, 768)
         self.desktop.sink = FakeSink(None)  # the stream must not be needed
         self.files = []
         self.asked = []
+        self.places = []
         mock.patch.object(server, "shell", side_effect=self.fake_shell).start()
         quiet_time()
         self.addCleanup(mock.patch.stopall)
@@ -200,6 +231,7 @@ class DrawnScreenTests(unittest.TestCase):
         self.asked.append(method)
         if method != "Screen":
             return None
+        self.places.append(args)
         self.files = [save_screen(1366, 768, (100, 100, 200, 100)),
                       save_picture(1366, 768, 0x0000FFFF)]
         return tuple(self.files)
@@ -221,12 +253,27 @@ class DrawnScreenTests(unittest.TestCase):
         self.assertEqual([os.path.exists(path) for path in self.files], [False, False])
 
     def test_a_2x_screen_keeps_its_scale(self):
-        self.desktop.screen_size = (683, 384)
+        self.desktop.screens = [monitor(width=683, height=384)]
         with mock.patch.object(server, "shell", return_value=(
                 save_screen(1366, 768, (0, 0, 10, 10)), save_picture(1366, 768, 0x0000FFFF))):
             _, size = self.desktop.screenshot()
         self.assertEqual(size, (1366, 768))
         self.assertEqual(self.desktop.view, (0, 0, 683, 384, 1366, 768))
+
+    def test_another_monitor(self):
+        self.desktop.screens = [monitor(), monitor(43, x=1366, y=100)]
+        self.desktop.screenshot(monitor=2)
+        self.assertEqual(self.desktop.view, (1366, 100, 1366, 768, 1366, 768))
+        self.assertEqual(self.places, [(1366, 100)])
+        for number in (0, 3):
+            with self.assertRaisesRegex(DesktopError, "The user shares 2"):
+                self.desktop.screenshot(monitor=number)
+
+    def test_only_the_first_monitor_has_the_stream_to_fall_back_on(self):
+        self.desktop.screens = [monitor(), monitor(43, x=1366)]
+        with mock.patch.object(server, "shell", return_value=("", "")):
+            with self.assertRaisesRegex(DesktopError, "Could not capture"):
+                self.desktop.screenshot(monitor=2)
 
     def test_a_screen_that_cannot_be_drawn_falls_back_to_blanking(self):
         self.desktop.sink = FakeSink(make_frame(1366, 768, fill=255))
@@ -241,7 +288,6 @@ class DrawnScreenTests(unittest.TestCase):
 class HiddenAreaTests(unittest.TestCase):
     def setUp(self):
         self.desktop = active_desktop()
-        self.desktop.screen_size = (1366, 768)
         self.desktop.sink = FakeSink(make_frame(2732, 1536, fill=255))
         self.masked = []
         mock.patch.object(server, "shell", side_effect=self.fake_shell).start()
@@ -253,6 +299,13 @@ class HiddenAreaTests(unittest.TestCase):
 
     def fake_shell(self, method, signature=None, *args):
         return (json.dumps(self.masked),) if method == "Masked" else None
+
+    def test_areas_count_from_the_corner_of_the_monitor(self):
+        self.desktop.screens = [monitor(x=1000, y=100)]
+        self.masked = [[1100, 150, 400, 300]]
+        data, _ = self.desktop.screenshot()
+        self.assertEqual(pixel(data, 300, 200), HIDDEN)
+        self.assertEqual(pixel(data, 50, 25), WHITE)
 
     def test_the_listed_area_is_blanked_and_the_rest_is_kept(self):
         self.masked = [[100, 50, 400, 300]]
