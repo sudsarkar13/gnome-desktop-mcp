@@ -44,7 +44,7 @@ STORE_PATH = "/org/freedesktop/impl/portal/PermissionStore"
 NOTIFICATIONS = "org.freedesktop.Notifications"
 NOTIFICATIONS_PATH = "/org/freedesktop/Notifications"
 
-VERSION = "0.5.0"
+VERSION = "0.6.0"
 # held on the session bus while a session runs, so only one chat uses the desktop
 LOCK = "local.ComputerUse.Session"
 
@@ -53,6 +53,8 @@ TOKEN_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "restore_t
 MAX_SIDE = 1366  # longest side of a screenshot, in pixels
 MAX_TEXT = 2000  # longest string one type_text call will enter
 MAX_ELEMENTS = 200
+USER_IDLE = 1.0  # seconds without input before the real mouse and keyboard are used
+USER_WAIT = 30  # longest wait for that
 MASK_COLOR = 0x202020FF  # what replaces Claude's own window in a screenshot
 
 # Claude's own window and system prompts are never seen or driven
@@ -285,6 +287,18 @@ def check_extension():
                            f"{VERSION}. Log out and in to load the new one.")
 
 
+def idle_time():
+    """Seconds since the last mouse or keyboard input, the user's or ours."""
+    try:
+        return session_bus().call_sync(
+            "org.gnome.Mutter.IdleMonitor", "/org/gnome/Mutter/IdleMonitor/Core",
+            "org.gnome.Mutter.IdleMonitor", "GetIdletime", None, None,
+            Gio.DBusCallFlags.NONE, 3000, None,
+        ).unpack()[0] / 1000
+    except GLib.Error:
+        return USER_IDLE
+
+
 def visible_windows():
     """Open windows, without Claude's own and the system's."""
     return [w for w in windows() if not off_limits(w["app"])]
@@ -372,6 +386,8 @@ class Desktop:
         self.stopped_by_user = False
         self.locked = False
         self.keyboard_awake = False
+        self.taken_over = False  # the user's own mouse and keyboard are in use
+        self.last_input = 0  # when we last used them
 
     # -- portal plumbing -------------------------------------------------
 
@@ -517,7 +533,7 @@ class Desktop:
             self.pipeline.set_state(Gst.State.NULL)
         self.session = self.pipeline = self.sink = self.frame = None
         self.node = self.screen_size = self.view = self.view_window = None
-        self.keyboard_awake = False
+        self.keyboard_awake = self.taken_over = False
         self.elements = []
         if self.locked:
             release_lock()
@@ -625,8 +641,8 @@ class Desktop:
         if not area:
             raise DesktopError(f"No window with id {window}.")
         self._need(area["app"], area["name"])
-        shell("Raise", "(u)", window)  # clicks land on the top window
-        time.sleep(0.4)
+        shell("Watch", "(u)", window)
+        time.sleep(0.4)  # a window behind others only starts redrawing now
         reply = shell("Capture", "(u)", window)
         if not reply or not reply[0]:
             raise DesktopError("Could not capture that window.")
@@ -652,14 +668,19 @@ class Desktop:
         self.view_window = window
         return data, size
 
-    def _identify(self, app):
-        """An accessible app's id and name, the way the extension knows them."""
+    def _window_of(self, app):
+        """The topmost window of an accessible app."""
         pid = app.get_process_id()
         titles = {window.get_name() for window in children(app)}
         found = [w for w in windows() if w["pid"] == pid] \
             or [w for w in windows() if w["title"] and w["title"] in titles]
-        if found:
-            return found[-1]["app"], found[-1]["name"]
+        return found[-1] if found else None
+
+    def _identify(self, app):
+        """An accessible app's id and name, the way the extension knows them."""
+        window = self._window_of(app)
+        if window:
+            return window["app"], window["name"]
         return app.get_name(), app.get_name()
 
     def list_elements(self, app):
@@ -669,6 +690,9 @@ class Desktop:
             raise DesktopError(f"No app matching {app!r} offers its controls.")
         for match in apps:
             self._need(*self._identify(match))
+        window = self._window_of(apps[-1])
+        if window:
+            shell("Watch", "(u)", window["id"])
         self.elements = []
         lines = []
         for match in apps:
@@ -701,6 +725,7 @@ class Desktop:
         if not app:
             raise DesktopError(f"No installed app matches {name!r}.")
         self._need((app.get_id() or app.get_name()).removesuffix(".desktop"), app.get_name())
+        shell("KeepFocus")
         app.launch([], None)
         time.sleep(2)
 
@@ -711,18 +736,12 @@ class Desktop:
         return self.elements[element]
 
     def _show_cursor_on(self, node):
-        reply = shell("Windows")
+        window = self._window_of(node.get_application())
         component = node.get_component_iface()
-        if reply is None or not component:
+        if not window or not component:
             return
-        pid = node.get_application().get_process_id()
-        owned = [w for w in json.loads(reply[0]) if w["pid"] == pid]
-        if not owned:
-            return
-        window = owned[-1]  # topmost
         box = component.get_extents(Atspi.CoordType.WINDOW)
-        shell("Raise", "(u)", window["id"])
-        shell("Point", "(ddb)", window["x"] + box.x + box.width / 2,
+        shell("Point", "(uddb)", window["id"], window["x"] + box.x + box.width / 2,
               window["y"] + box.y + box.height / 2, True)
         time.sleep(0.6)
 
@@ -731,6 +750,7 @@ class Desktop:
         if not can_press(node):
             raise DesktopError("That control only responds to the mouse. Take a screenshot and click it.")
         self._show_cursor_on(node)
+        shell("KeepFocus")  # a window this opens stays behind the user's
         if not Atspi.Action.do_action(node, 0):
             raise DesktopError("The app did not accept the press.")
 
@@ -747,7 +767,36 @@ class Desktop:
     def _notify(self, method, signature, *args):
         self._call(PORTAL_PATH, REMOTE, method,
                    GLib.Variant(signature, (self.session, {}, *args)))
+        self.last_input = time.monotonic()
         time.sleep(0.02)
+
+    def _take_over(self):
+        """Wait until the user's hands are off the mouse and keyboard, then use them."""
+        deadline = time.monotonic() + USER_WAIT
+        while True:
+            self._require()
+            idle = idle_time()
+            # input as old as our own last one was ours
+            if idle >= USER_IDLE or idle >= time.monotonic() - self.last_input - 0.1:
+                break
+            if time.monotonic() > deadline:
+                raise DesktopError("The user is busy with the mouse or keyboard. Try again later, "
+                                   "or use press and set_text.")
+            time.sleep(0.2)
+        if not self.taken_over:
+            shell("TakeOver")
+            self.taken_over = True
+            time.sleep(0.6)  # the chat window moves aside
+        self._follow_window()
+
+    def _follow_window(self):
+        """The window in the last screenshot may have been moved since."""
+        if self.view_window is None:
+            return
+        window = next((w for w in visible_windows() if w["id"] == self.view_window), None)
+        if not window or (window["width"], window["height"]) != self.view[2:4]:
+            raise DesktopError("That window was closed or resized. Take a new screenshot.")
+        self.view = (window["x"], window["y"], *self.view[2:])
 
     def _point(self, x, y):
         """Convert screenshot pixels to screen coordinates."""
@@ -767,16 +816,21 @@ class Desktop:
                 and w["x"] <= x < w["x"] + w["width"] and w["y"] <= y < w["y"] + w["height"]]
         if self.view_window is not None:
             here = [w for w in here if w["id"] == self.view_window]
-        if self._app_at(x, y) not in self.allowed and here:
+        if not self._hits(x, y) and here:
             shell("Raise", "(u)", here[-1]["id"])
             time.sleep(0.4)
-        if self._app_at(x, y) not in self.allowed:
-            raise DesktopError("There is no app the user allowed at that point. The desktop, "
-                               "panels, notifications and system prompts are off limits.")
+        if not self._hits(x, y):
+            raise DesktopError("There is no app the user allowed at that point, or something else is "
+                               "in front of it. A screenshot of the whole screen shows menus and "
+                               "dialogs. The desktop, panels, notifications and system prompts are "
+                               "off limits.")
 
-    def _app_at(self, x, y):
+    def _hits(self, x, y):
+        """Whether a click here reaches the window in the last screenshot, or for
+        the whole screen any app the user allowed."""
         reply = shell("At", "(dd)", x, y)
-        return json.loads(reply[0])["app"] if reply else None
+        target = json.loads(reply[0]) if reply else {"app": None}
+        return target["app"] in self.allowed and self.view_window in (None, target.get("id"))
 
     def _check_focus(self):
         """Check that typing lands in an app the user allowed."""
@@ -794,6 +848,12 @@ class Desktop:
         self._warp(*self._point(x, y))
         time.sleep(0.05)
 
+    def move_mouse(self, x, y):
+        self._require()
+        self._point(x, y)
+        self._take_over()
+        self.move(x, y)
+
     @contextlib.contextmanager
     def _borrowed_mouse(self):
         """Put the pointer back where the user had it afterwards."""
@@ -810,7 +870,7 @@ class Desktop:
 
     def _arrive(self, x, y):
         """Put the pointer in place before pressing a button."""
-        shell("Point", "(ddb)", *self._point(x, y), False)
+        shell("Point", "(uddb)", 0, *self._point(x, y), False)
         # A session's first pointer events can get lost, so move twice with a pause.
         self.move(x, y)
         time.sleep(0.2)
@@ -821,6 +881,8 @@ class Desktop:
         if button not in BUTTONS:
             raise DesktopError(f"Unknown button: {button!r}")
         self._require()
+        self._point(x, y)
+        self._take_over()
         self._reach(x, y)
         with self._borrowed_mouse():
             self._arrive(x, y)
@@ -830,6 +892,8 @@ class Desktop:
 
     def drag(self, from_x, from_y, to_x, to_y):
         self._require()
+        self._point(to_x, to_y)
+        self._take_over()
         self._reach(to_x, to_y)  # reject a bad target before pressing anything
         self._reach(from_x, from_y)
         with self._borrowed_mouse():
@@ -848,6 +912,8 @@ class Desktop:
             raise DesktopError(f"Unknown direction: {direction!r}")
         axis, sign = axes[direction]
         self._require()
+        self._point(x, y)
+        self._take_over()
         self._reach(x, y)
         with self._borrowed_mouse():
             self.move(x, y)
@@ -871,6 +937,7 @@ class Desktop:
         keysyms = [char_keysym(c) for c in text]
         self._require()
         self._check_focus()
+        self._take_over()
         self._wake_keyboard()
         for keysym in keysyms:
             self._require()  # stop at once if the user ends the session
@@ -884,6 +951,8 @@ class Desktop:
             raise DesktopError(f"{keys} is a system shortcut. Use open_app and list_windows instead.")
         self._require()
         self._check_focus()
+        self._take_over()
+        self._check_focus()  # the user may have switched windows meanwhile
         self._wake_keyboard()
         held = []
         try:
@@ -900,9 +969,12 @@ Controls the user's real desktop. Call start_session, do the task, then call
 stop_session.
 
 Work without the user's mouse where you can: open_app, list_elements, then
-press or set_text. These show a separate cursor and leave the user free to keep
-working. click, drag, scroll, type_text and press_key take over the real mouse
-or keyboard, so use them only when an app offers no controls.
+press or set_text, and screenshot with a window id. These work in windows behind
+the user's own and never bring them forward. The user keeps working and sees a
+small preview with a separate cursor. click, drag, scroll, type_text and
+press_key take over the real mouse or keyboard and bring the app to the front, so
+use them only when an app offers no controls. They wait while the user is typing
+or moving the mouse.
 
 screenshot shows the whole screen, or one window when given an id from
 list_windows. Coordinates are pixels in the latest screenshot. Check the result
@@ -999,7 +1071,7 @@ def run_tool(desktop, name, args):
         return text(desktop.list_elements(**args))
     actions = {
         "open_app": desktop.open_app, "press": desktop.press, "set_text": desktop.set_text,
-        "click": desktop.click, "move_mouse": desktop.move, "drag": desktop.drag,
+        "click": desktop.click, "move_mouse": desktop.move_mouse, "drag": desktop.drag,
         "scroll": desktop.scroll, "type_text": desktop.type_text,
         "press_key": desktop.press_key,
     }

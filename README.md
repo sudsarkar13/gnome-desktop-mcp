@@ -14,15 +14,16 @@ Not affiliated with Anthropic.
 
 ![Calculator being driven by the orange cursor, with the Claude window moved to the right](screenshots/working.png)
 
-*This is what you see: the owner's own desktop, which uses a customised Ubuntu theme. That is why there is an Apple icon in the top left corner. The Claude window stays visible to you, and its text is blurred here for privacy. It is never part of what Claude captures, as shown below.*
+*This is what you see when the real mouse is in use: the owner's own desktop, which uses a customised Ubuntu theme. That is why there is an Apple icon in the top left corner. The Claude window stays visible to you, and its text is blurred here for privacy. It is never part of what Claude captures, as shown below.*
 
 ## What it does
 
 - Presses buttons, flips switches and fills text fields through accessibility, so your mouse and keyboard stay free.
-- Shows a second, orange cursor that glides to whatever is being pressed.
-- Moves the Claude desktop window to the top right corner a bit over half the screen height while working, and puts it back afterwards.
+- Works in windows behind yours, minimized or on another workspace, without bringing them forward.
+- Shows a small live preview of such a window at the bottom left, with a second, orange cursor that glides to whatever is being pressed.
+- When it needs your real mouse or keyboard, waits until you stop using them, then moves the Claude desktop window to the top right corner. It puts the window back afterwards.
 - Shows a glowing orange notice with a red recording dot, just above the chat input, so it is clear the screen is in use. It is attached to the chat window and moves with it.
-- Never captures that window or the notice. A whole-screen screenshot shows the wallpaper and windows that lie under them, and a window screenshot shows the whole window even where the chat window covers it. The chat window is also left out of window lists, so only the app being worked on is seen.
+- Never captures that window or the notice. A whole-screen screenshot shows the wallpaper and allowed apps that lie under them, and a window screenshot shows the whole window even where the chat window covers it. The chat window is also left out of window lists, so only the app being worked on is seen.
 - Takes screenshots of the whole screen or of a single window.
 - Asks before each app is used for the first time in a chat. Apps you haven't allowed are left out of screenshots.
 - Asks for screen permission once. You can revoke it at any time.
@@ -92,15 +93,17 @@ To stop at any moment, use the stop button in the orange indicator on the top ba
 
 ## How it works
 
-1. Claude starts a session. The Claude window moves to the top right corner to make room.
+1. Claude starts a session. Nothing moves, and you keep working.
 
-2. It opens the app and presses controls through accessibility. The orange cursor shows where, as in the picture at the top, and your own mouse stays where you left it.
+2. It opens the app behind your windows and presses controls through accessibility. A preview at the bottom left shows the app and where the orange cursor is.
 
-3. It takes a screenshot to check the result, then ends the session and puts the window back. A screenshot of an app is the whole app window, focused, with nothing of the Claude window in it, even where that window sits on top.
+3. If an app needs a real click or real typing, the chat window moves to the top right corner, the app comes to the front and your mouse is borrowed for a moment, as in the picture at the top.
+
+4. It takes a screenshot to check the result, then ends the session and puts everything back. A screenshot of an app is the whole app window, with nothing of the Claude window in it, even where that window sits on top.
 
    ![What Claude gets: only the Calculator window, showing the result 6016](screenshots/what-claude-sees.png)
 
-You get two pointers: the black one is yours, and the orange one is doing the work.
+You get two pointers: your own, and the orange one that is doing the work.
 
 ## Tools
 
@@ -133,7 +136,7 @@ To take the permission back, open **Revoke Computer Use Access** from the app gr
 
 Apart from that, a notification asks you about each app when it is first needed. Your answer counts until the chat ends. Until you allow an app:
 
-- its windows are left out of whole-screen screenshots, and their titles out of the window list
+- its windows and menus are left out of whole-screen screenshots, and their titles out of the window list
 - its controls can't be listed or pressed
 - clicks and typing don't reach it
 
@@ -164,7 +167,7 @@ python3 -m unittest
 
 They run in a few seconds and don't touch your desktop or your saved permission. `pytest` works too.
 
-A second set runs the real server and extension in a separate, headless GNOME session. It takes about a minute and doesn't touch your desktop either:
+A second set runs the real server and extension in a separate, headless GNOME session. It takes about three minutes and doesn't touch your desktop either:
 
 ```bash
 integration/session.sh python3 -m unittest discover -s integration

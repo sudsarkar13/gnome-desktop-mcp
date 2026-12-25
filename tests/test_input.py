@@ -23,6 +23,7 @@ class InputTestCase(unittest.TestCase):
         self.windows = [open_window()]
         self.under_pointer = self.with_keyboard = "calc"
         mock.patch.object(server, "shell", side_effect=self.fake_shell).start()
+        self.idle = mock.patch.object(server, "idle_time", return_value=60).start()
         quiet_time()
         self.addCleanup(mock.patch.stopall)
 
@@ -34,7 +35,7 @@ class InputTestCase(unittest.TestCase):
             return (json.dumps(self.windows),)
         if method in ("At", "Focus"):
             app = self.under_pointer if method == "At" else self.with_keyboard
-            return (json.dumps({"app": app, "name": app}),)
+            return (json.dumps({"id": 1, "app": app, "name": app}),)
         if method == "Raise" and args[0] == 1:
             self.under_pointer = "calc"
         return None
@@ -69,7 +70,7 @@ class ClickTests(InputTestCase):
         self.desktop.click(100, 50)
         self.assertEqual(self.sent(MOTION), [(42, 200, 100)] * 2 + [(42, 10.0, 20.0)])
         self.assertEqual(self.sent(BUTTON), [(LEFT, 1), (LEFT, 0)])
-        self.assertIn(("Point", (200, 100, False)), self.shell_calls)
+        self.assertIn(("Point", (0, 200, 100, False)), self.shell_calls)
 
     def test_pointer_is_not_moved_back_if_its_position_is_unknown(self):
         self.user_pointer = None
@@ -144,14 +145,35 @@ class GuardTests(InputTestCase):
 
     def test_after_a_window_screenshot_only_that_window_counts(self):
         self.under_pointer = "bank"
-        self.windows = [open_window(1), open_window(2)]
+        self.windows = [open_window(1, width=1000, height=500), open_window(2)]
         self.desktop.view_window = 1
         self.desktop.click(100, 50)
         self.assertIn(("Raise", (1,)), self.shell_calls)
 
     def test_something_opening_under_the_pointer_stops_the_click(self):
-        with mock.patch.object(self.desktop, "_app_at", side_effect=["calc", "calc"] + ["gnome-shell"] * 2):
+        with mock.patch.object(self.desktop, "_hits", side_effect=[True, True, False, False]):
             self.refused()
+
+    def test_another_window_of_an_allowed_app_is_not_clicked_instead(self):
+        self.windows = [open_window(1), open_window(2)]
+        self.desktop.view_window = 2
+        self.refused()
+        self.assertIn(("Raise", (2,)), self.shell_calls)
+
+    def test_a_window_that_moved_is_still_hit(self):
+        self.windows = [open_window(x=300, y=40)]
+        self.desktop.view_window = 1
+        self.desktop.click(100, 50)
+        self.assertEqual(self.sent(MOTION)[0], (42, 500, 140))
+
+    def test_a_window_that_was_resized_or_closed_needs_a_new_screenshot(self):
+        self.desktop.view_window = 1
+        for left in ([open_window(width=700)], []):
+            with self.subTest(left=left):
+                self.windows = left
+                with self.assertRaisesRegex(DesktopError, "Take a new screenshot"):
+                    self.desktop.click(100, 50)
+        self.assertEqual(self.sent(BUTTON), [])
 
     def test_typing_needs_an_allowed_app(self):
         for app in ("bank", "gnome-shell", "claude-desktop"):
@@ -187,6 +209,55 @@ class GuardTests(InputTestCase):
         for keys in ("ctrl+c", "alt+f", "F2", "Escape", "ctrl+Tab"):
             with self.subTest(keys=keys):
                 self.assertFalse(server.is_system_shortcut(keys))
+
+
+class TakeOverTests(InputTestCase):
+    """The real mouse and keyboard are only used once the user leaves them alone."""
+
+    def setUp(self):
+        super().setUp()
+        self.now = 1000.0
+        clock = mock.patch.object(server, "time").start()
+        clock.monotonic.side_effect = lambda: self.now
+        clock.sleep.side_effect = self.sleep
+
+    def sleep(self, seconds):
+        self.now += seconds
+
+    def test_the_chat_window_makes_room_once(self):
+        self.desktop.click(100, 50)
+        self.desktop.type_text("a")
+        self.assertEqual(self.shell_calls.count(("TakeOver", ())), 1)
+
+    def test_waits_while_the_user_is_busy(self):
+        self.idle.side_effect = [0.1, 0.0, 0.3, 1.5]
+        self.desktop.click(100, 50)
+        self.assertEqual(self.idle.call_count, 4)
+        self.assertEqual(self.sent(BUTTON), [(LEFT, 1), (LEFT, 0)])
+
+    def test_gives_up_when_the_user_stays_busy(self):
+        self.idle.return_value = 0.1
+        with self.assertRaisesRegex(DesktopError, "busy"):
+            self.desktop.click(100, 50)
+        self.assertEqual(self.sent(BUTTON), [])
+        self.assertNotIn(("TakeOver", ()), self.shell_calls)
+        self.assertGreater(self.now, 1000 + server.USER_WAIT)
+
+    def test_its_own_input_is_not_mistaken_for_the_user(self):
+        self.desktop.last_input = self.now - 0.3
+        self.idle.return_value = 0.3
+        self.desktop.click(100, 50)
+        self.idle.assert_called_once()
+
+    def test_a_session_stopped_while_waiting_ends_the_wait(self):
+        def stop():
+            self.desktop.session = None
+            return 0.1
+
+        self.idle.side_effect = stop
+        with self.assertRaisesRegex(DesktopError, "No active desktop session"):
+            self.desktop.click(100, 50)
+        self.idle.assert_called_once()
 
 
 class DragTests(InputTestCase):
@@ -272,7 +343,8 @@ class KeyboardTests(InputTestCase):
         self.notify.assert_not_called()
 
     def test_typing_stops_when_the_session_ends(self):
-        with mock.patch.object(self.desktop, "_require", side_effect=[None, None, DesktopError("ended")]):
+        self.desktop.taken_over = True
+        with mock.patch.object(self.desktop, "_require", side_effect=[None] * 3 + [DesktopError("ended")]):
             with self.assertRaises(DesktopError):
                 self.desktop.type_text("abc")
         self.assertEqual(self.sent(KEY), [(ord("a"), 1), (ord("a"), 0)])

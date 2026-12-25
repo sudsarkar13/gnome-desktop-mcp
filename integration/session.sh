@@ -76,20 +76,24 @@ bus_pid() {
     gdbus call --session --dest org.freedesktop.DBus --object-path /org/freedesktop/DBus \
         --method org.freedesktop.DBus.GetConnectionUnixProcessID "$1" 2>/dev/null | tr -dc '0-9 ' | awk '{print $NF}'
 }
-for name in org.freedesktop.portal.Desktop org.freedesktop.impl.portal.desktop.gnome; do
-    pid=$(bus_pid $name)
-    [ -z "$pid" ] || kill "$pid"
-done
+restart_portal() {
+    for name in org.freedesktop.portal.Desktop org.freedesktop.impl.portal.desktop.gnome; do
+        pid=$(bus_pid $name)
+        [ -z "$pid" ] || kill "$pid" 2>/dev/null || true
+    done
+}
+restart_portal
 
 tries=0
 until gdbus call --session --dest org.freedesktop.portal.Desktop --object-path /org/freedesktop/portal/desktop \
         --method org.freedesktop.DBus.Properties.Get org.freedesktop.portal.ScreenCast AvailableCursorModes \
         2>/dev/null | grep -q 'uint32 7'; do
     tries=$((tries + 1))
-    if [ $tries -gt 40 ]; then
+    if [ $tries -gt 80 ]; then
         echo "The portal did not start." >&3
         exit 1
     fi
+    [ $((tries % 20)) -ne 0 ] || restart_portal
     sleep 0.25
 done
 

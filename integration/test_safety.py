@@ -1,10 +1,12 @@
+import subprocess
 import time
 import unittest
 
 from gi.repository import Gio, GLib
 
 from support import (
-    DesktopTestCase, Server, ToolError, evaluate, find_window, shell, stop_sharing, use_window, wait_for)
+    DesktopTestCase, Server, ToolError, evaluate, find_window, open_menu, shell, stop_sharing,
+    use_window, wait_for)
 
 GREEN, BLUE, RED = "#00ff00", "#0000ff", "#ff0000"
 
@@ -54,6 +56,61 @@ class PermissionTests(DesktopTestCase):
                 self.server(tool, **arguments)
         self.assertEqual(self.questions(), ["Let Claude use Terminal? It can run commands. "
                                             "Claude can click in it, but not type."])
+
+
+class PictureTests(DesktopTestCase):
+    """A picture of the whole screen shows nothing the user has not allowed."""
+
+    def setUp(self):
+        super().setUp()
+        self.green, _ = self.window("test.green", "Green", 700, 500, GREEN)
+        self.blue, _ = self.window("test.blue", "Blue", 500, 400, BLUE)
+        self.server("start_session")
+        self.server("list_elements", app="Green")
+        evaluate("Main.overview.hide(); 0")
+        time.sleep(0.5)
+
+    def check(self):
+        picture = self.server("screenshot")
+        self.assertIsNone(picture.find(BLUE))
+        self.assertTrue(picture.find(GREEN))
+        return picture
+
+    def test_the_overview(self):
+        clean = self.check()
+        evaluate("Main.overview.show(); 0")
+        time.sleep(0.7)
+        self.assertEqual(self.check().pixel(1000, 740), clean.pixel(1000, 740))
+        self.assertTrue(evaluate("Main.overview.visible && Main.layoutManager.overviewGroup.opacity === 255"))
+
+    def test_a_notification(self):
+        clean = self.check()
+        # like a real one, but urgent, because the test session is set to do not disturb
+        subprocess.run(["notify-send", "-u", "critical", "From a friend", "Something private"], check=True)
+        # it would keep the next question waiting
+        self.addCleanup(evaluate, "Main.messageTray.getSources().forEach(source => source.destroy()); 0")
+        wait_for(lambda: evaluate("!!Main.messageTray._banner"))
+        time.sleep(0.7)
+        self.assertEqual(self.check().data[100 * 1280 * 3:300 * 1280 * 3], clean.data[100 * 1280 * 3:300 * 1280 * 3])
+
+    def test_a_menu_of_another_app(self):
+        use_window("Blue")
+        clean = self.check()
+        open_menu(self.blue)
+        self.assertGreater(evaluate("global.get_window_actors().length"), 2)
+        self.assertEqual(self.check().data[60 * 1280 * 3:], clean.data[60 * 1280 * 3:])
+
+    def test_a_menu_of_an_allowed_app_is_shown(self):
+        use_window("Green")
+        clean = self.check()
+        open_menu(self.green)
+        self.assertNotEqual(self.check().data[60 * 1280 * 3:], clean.data[60 * 1280 * 3:])
+
+    def test_a_file_dialog_is_not_the_app_that_opened_it(self):
+        self.server("press", element=self.server.element("Green", "Choose file"))
+        time.sleep(3)
+        self.assertIsNone(self.server("screenshot").find(BLUE))
+        self.assertIn("Files: (the user has not been asked yet)", self.server("list_windows"))
 
 
 class ClickTests(DesktopTestCase):
@@ -117,19 +174,26 @@ class TypingTests(DesktopTestCase):
 
 class SessionTests(DesktopTestCase):
     def test_closing_claudes_window_while_it_glides_is_safe(self):
-        for step in ("start_session", "stop_session"):
+        slow = "imports.gi.St.Settings.get().slow_down_factor = {}; 0"
+        evaluate(slow.format(4))
+        self.addCleanup(evaluate, slow.format(1))
+        for step in ("move_mouse", "stop_session"):
             with self.subTest(step=step):
                 claude, _ = self.window("claude.test", "Claude", 900, 600, RED)
-                if step == "stop_session":
-                    self.server("start_session")
-                self.server.send(step)
+                self.server("start_session")
+                self.server("screenshot")
+                if step == "move_mouse":
+                    self.server.send(step, x=5, y=5)
+                else:
+                    self.server("move_mouse", x=5, y=5)
+                    self.server.send(step)
                 wait_for(lambda: evaluate(
                     f"{find_window('Claude')}.get_compositor_private().get_transition('scale-x') !== null"))
                 claude.kill()
                 self.server.receive()
                 time.sleep(1)
                 self.assertEqual(evaluate("1 + 1"), 2)
-                if step == "start_session":
+                if step == "move_mouse":
                     self.server("stop_session")
 
     def test_starting_from_the_overview(self):
@@ -144,6 +208,8 @@ class SessionTests(DesktopTestCase):
         time.sleep(0.5)
         self.window("claude.test", "Claude", 900, 600, RED)
         self.assertEqual(self.server("start_session"), "Desktop session started.")
+        self.server("screenshot")
+        self.server("move_mouse", x=5, y=5)
         self.assertEqual(self.server("stop_session"), "Desktop session stopped.")
 
     def test_stopping_from_the_top_bar_needs_a_new_yes(self):
@@ -182,6 +248,7 @@ class SessionTests(DesktopTestCase):
 
     def test_a_crashed_chat_does_not_block_the_next(self):
         other = Server()
+        self.addCleanup(other.close)
         other("start_session")
         other.process.kill()
         other.process.wait()

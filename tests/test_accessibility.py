@@ -186,12 +186,14 @@ class ShowCursorTests(unittest.TestCase):
         self.desktop = active_desktop()
         self.calls = []
         self.windows = [
-            {"id": 1, "pid": 99, "x": 0, "y": 0},
-            {"id": 2, "pid": 7, "x": 100, "y": 200},
-            {"id": 3, "pid": 7, "x": 300, "y": 400},
+            open_window(1, pid=99),
+            open_window(2, pid=7, x=100, y=200),
+            open_window(3, pid=7, x=300, y=400),
         ]
         self.node = mock.Mock()
-        self.node.get_application.return_value.get_process_id.return_value = 7
+        app = self.node.get_application.return_value
+        app.get_process_id.return_value = 7
+        app.get_child_count.return_value = 0
         self.node.get_component_iface.return_value.get_extents.return_value = \
             SimpleNamespace(x=10, y=20, width=40, height=60)
         mock.patch.object(server, "shell", side_effect=self.fake_shell).start()
@@ -203,19 +205,14 @@ class ShowCursorTests(unittest.TestCase):
         self.calls.append((method, args))
         return (json.dumps(self.windows),) if method == "Windows" else None
 
-    def test_raises_the_apps_top_window_and_points_at_the_centre(self):
+    def test_points_at_the_centre_without_raising_the_window(self):
         self.desktop._show_cursor_on(self.node)
-        self.assertEqual(self.calls[1:], [("Raise", (3,)), ("Point", (330, 450, True))])
+        self.assertEqual(self.calls[1:], [("Point", (3, 330, 450, True))])
 
     def test_does_nothing_if_the_app_has_no_window(self):
-        self.windows = [{"id": 1, "pid": 99, "x": 0, "y": 0}]
+        self.windows = [open_window(1, pid=99)]
         self.desktop._show_cursor_on(self.node)
-        self.assertEqual([call[0] for call in self.calls], ["Windows"])
-
-    def test_does_nothing_without_the_extension(self):
-        with mock.patch.object(server, "shell", return_value=None) as shell:
-            self.desktop._show_cursor_on(self.node)
-        shell.assert_called_once_with("Windows")
+        self.assertNotIn("Point", [call[0] for call in self.calls])
 
     def test_does_nothing_for_a_control_without_a_position(self):
         self.node.get_component_iface.return_value = None

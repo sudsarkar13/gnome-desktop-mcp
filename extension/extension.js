@@ -31,6 +31,11 @@ const IFACE = `
     <method name="Focus">
       <arg type="s" direction="out"/>
     </method>
+    <method name="Watch">
+      <arg type="u" direction="in" name="id"/>
+    </method>
+    <method name="KeepFocus"/>
+    <method name="TakeOver"/>
     <method name="Raise">
       <arg type="u" direction="in" name="id"/>
     </method>
@@ -50,6 +55,7 @@ const IFACE = `
       <arg type="s" direction="out" name="wallpaper"/>
     </method>
     <method name="Point">
+      <arg type="u" direction="in" name="id"/>
       <arg type="d" direction="in" name="x"/>
       <arg type="d" direction="in" name="y"/>
       <arg type="b" direction="in" name="pressed"/>
@@ -69,6 +75,12 @@ const NOTICE_TEXT = 'Claude is using your screen';
 // padding around areas that are blanked out of screenshots
 const WINDOW_PAD = 6;
 const GLOW_PAD = 30;
+// the card that shows an app Claude is using behind your windows
+const CARD_WIDTH = 320;
+const CARD_HEIGHT = 220;
+const CARD_CURSOR = 22;
+// how long a window that opens can be Claude's doing
+const KEEP_FOCUS_US = 5000000;
 const GLIDE_MS = 400;
 // tip of the arrow inside cursor.svg
 const HOTSPOT_X = 5;
@@ -77,6 +89,7 @@ const HOTSPOT_Y = 4;
 export default class ComputerUseExtension extends Extension {
     enable() {
         this._buildNotice();
+        this._buildCard();
         this._cursor = new St.Icon({
             gicon: Gio.icon_new_for_string(`${this.path}/cursor.svg`),
             icon_size: 36,
@@ -84,11 +97,15 @@ export default class ComputerUseExtension extends Extension {
         });
         Main.uiGroup.add_child(this._cursor);
 
+        this._claude = null;
         this._saved = null;
         this._claudeRect = null;
         this._followed = null;
         this._shown = 0;
-        this._restacked = 0;
+        this._signals = [];
+        this._takenOver = false;
+        this._watched = null;
+        this._keep = null;
         this._watch = 0;
         this._owner = null;
         this._allowed = [];
@@ -110,6 +127,8 @@ export default class ComputerUseExtension extends Extension {
         this._cursor = null;
         this._notice.destroy();
         this._notice = null;
+        this._card.destroy();
+        this._card = null;
     }
 
     // Everything here shows or moves things on your desktop, so it is only for the
@@ -171,20 +190,60 @@ export default class ComputerUseExtension extends Extension {
         // tidy up if the caller exits without calling End
         this._watch = Gio.bus_watch_name(Gio.BusType.SESSION, this._owner,
             Gio.BusNameWatcherFlags.NONE, null, () => this.End());
+        const {display} = global;
+        this._signals = [
+            display.connect('restacked', () => this._placeNotice()),
+            display.connect('window-created', (_display, window) => this._keep?.opened.add(window)),
+            display.connect('notify::focus-window', () => {
+                this._giveFocusBack();
+                this._placeCard();
+            }),
+        ];
+        this._followClaude();
+        this._showNotice();
+        invocation.return_value(null);
+    }
+
+    // From here on your mouse and keyboard are used, so the chat window makes room.
+    TakeOver() {
+        this._takenOver = true;
+        this._keep = null;
+        this._showInCard(null);
         Main.overview.hide();
         this._compactClaude();
-        this._showNotice();
         this._showCursor();
-        invocation.return_value(null);
     }
 
     End() {
         this._unwatch();
         this._owner = null;
         this._allowed = [];
+        this._signals.forEach(id => global.display.disconnect(id));
+        this._signals = [];
+        this._takenOver = false;
+        this._keep = null;
+        this._showInCard(null);
         this._cursor.hide();
         this._hideNotice();
         this._restoreClaude();
+        this._unfollowClaude();
+    }
+
+    // Shows this window in the card while it is behind others.
+    Watch(id) {
+        if (!this._takenOver)
+            this._showInCard(this._windows().find(w => w.get_stable_sequence() === id) ?? null);
+    }
+
+    // A window that opens in the next moments must not take the keyboard from you.
+    KeepFocus() {
+        if (this._takenOver)
+            return;
+        this._keep = {
+            window: global.display.focus_window,
+            until: GLib.get_monotonic_time() + KEEP_FOCUS_US,
+            opened: new Set(),
+        };
     }
 
     Windows() {
@@ -213,7 +272,8 @@ export default class ComputerUseExtension extends Extension {
         let actor = global.stage.get_actor_at_pos(Clutter.PickMode.REACTIVE, x, y);
         while (actor && !(actor instanceof Meta.WindowActor))
             actor = actor.get_parent();
-        return JSON.stringify(actor ? this._app(actor.meta_window) : SHELL);
+        const window = actor?.meta_window;
+        return JSON.stringify(window ? {id: window.get_stable_sequence(), ...this._app(window)} : SHELL);
     }
 
     // What typing would reach.
@@ -233,8 +293,10 @@ export default class ComputerUseExtension extends Extension {
     _app(window) {
         const app = Shell.WindowTracker.get_default().get_window_app(window);
         const name = window.get_wm_class() ?? '';
-        if (!app || app.is_window_backed())
-            return {app: name, name};
+        if (!app || app.is_window_backed()) {
+            const installed = Shell.AppSystem.get_default().lookup_app(`${name}.desktop`);
+            return {app: name, name: installed?.get_name() ?? name};
+        }
         return {app: app.get_id().replace(/\.desktop$/, ''), name: app.get_name()};
     }
 
@@ -246,10 +308,14 @@ export default class ComputerUseExtension extends Extension {
         return this._isClaude(window) || !this._allowed.includes(this._app(window).app);
     }
 
-    // Areas that must stay out of a whole-screen shot, as [x, y, width, height].
+    // If the screen can't be drawn that way, these areas are blanked out of a picture
+    // of it instead, as [x, y, width, height].
     // Only the parts of private windows and the notice that are really visible: where
     // another window covers them there is nothing to hide, and that window is kept.
     Masked() {
+        const {x: left, y: top, width: across, height: down} = Main.layoutManager.primaryMonitor;
+        if (Main.overview.visible || Main.modalCount || Main.messageTray._banner)
+            return JSON.stringify([[left, top, across, down]]);
         const windows = this._windows();
         const above = window => windows.slice(windows.indexOf(window) + 1)
             .filter(w => !w.minimized).map(w => w.get_frame_rect());
@@ -264,9 +330,11 @@ export default class ComputerUseExtension extends Extension {
         }
         if (this._noticeShown && this._notice.visible) {
             const {x, y, width, height} = this._noticeRect();
-            const holes = this._saved ? above(this._saved.window) : [];
+            const holes = this._claude ? above(this._claude) : [];
             areas.push(...this._visible(this._padded(x, y, width, height, GLOW_PAD), holes));
         }
+        if (this._card.visible)
+            areas.push(this._padded(this._card.x, this._card.y, this._card.width, this._card.height, WINDOW_PAD));
         return JSON.stringify(areas);
     }
 
@@ -291,9 +359,9 @@ export default class ComputerUseExtension extends Extension {
         return path;
     }
 
-    // The whole screen as a PNG file, drawn with the chat window, the notice and the
-    // apps you have not allowed switched off for that one draw, so what lies under
-    // them shows instead.
+    // The whole screen as a PNG file, drawn with only the top bar and the apps you
+    // allowed. The chat window, other apps, notifications, menus and the overview are
+    // switched off for that one draw, so what lies under them shows instead.
     // The draw finishes before anything is shown again, so you never see a flicker.
     // GNOME does not draw the wallpaper under an opaque window, so a hidden one
     // leaves a transparent gap. The wallpaper comes as a second file, drawn on its
@@ -313,14 +381,18 @@ export default class ComputerUseExtension extends Extension {
         const draw = () => global.stage.paint_to_content(rect, scale,
             global.stage.get_color_state(), Clutter.PaintFlag.NO_CURSORS);
 
-        const hidden = this._windows()
-            .filter(window => this._isPrivate(window))
-            .map(window => window.get_compositor_private())
-            .filter(actor => actor);
-        if (this._noticeShown)
-            hidden.push(this._notice);
+        const {window_group: windows, top_window_group: popups} = global;
+        const hidden = global.get_window_actors().filter(actor => this._isPrivate(actor.meta_window));
+        hidden.push(this._notice);
         const shown = hidden.map(actor => actor.visible);
+        // made transparent, because hiding a menu or dialog would close it
+        const above = Main.uiGroup.get_children()
+            .filter(actor => ![windows, popups, Main.layoutManager.panelBox].includes(actor));
+        const opacities = above.map(actor => actor.opacity);
+        const windowsShown = windows.visible;
         hidden.forEach(actor => actor.hide());
+        above.forEach(actor => (actor.opacity = 0));
+        windows.show();
         let screen;
         try {
             screen = draw();
@@ -346,12 +418,13 @@ export default class ComputerUseExtension extends Extension {
             });
             fresh.content.background = current.content.background;
             Main.uiGroup.add_child(fresh);
-            global.window_group.hide();
+            windows.hide();
             wallpaper = draw();
         } catch (error) {
             console.error(`computer-use: no wallpaper to draw: ${error}`);
         } finally {
-            global.window_group.show();
+            windows.visible = windowsShown;
+            above.forEach((actor, index) => (actor.opacity = opacities[index]));
             fresh?.destroy();
         }
         if (!wallpaper) {
@@ -389,18 +462,38 @@ export default class ComputerUseExtension extends Extension {
         return [x, y];
     }
 
-    Point(x, y, pressed) {
+    // Points at a spot on the screen. In a window behind others the card shows it.
+    Point(id, x, y, pressed) {
+        this.Watch(id);
+        if (this._inCard()) {
+            const {scale, frame} = this._cardView;
+            const left = Math.round((x - frame.x) * scale);
+            const top = Math.round((y - frame.y) * scale);
+            const size = CARD_CURSOR / this._cursor.icon_size;
+            this._cursor.hide();
+            this._glideCursor(this._cardCursor, left - HOTSPOT_X * size, top - HOTSPOT_Y * size,
+                () => pressed && this._ripple(this._cardStage, left, top, 24));
+            return;
+        }
         this._showCursor();
-        this._cursor.ease({
-            x: x - HOTSPOT_X,
-            y: y - HOTSPOT_Y,
+        this._glideCursor(this._cursor, x - HOTSPOT_X, y - HOTSPOT_Y,
+            () => pressed && this._ripple(Main.uiGroup, x, y, 48));
+    }
+
+    _glideCursor(cursor, x, y, onComplete) {
+        cursor.ease({
+            x, y, onComplete,
             duration: GLIDE_MS,
             mode: Clutter.AnimationMode.EASE_IN_OUT_CUBIC,
-            onComplete: () => {
-                if (pressed)
-                    this._ripple(x, y);
-            },
         });
+    }
+
+    _giveFocusBack() {
+        const window = global.display.focus_window;
+        if (!this._keep?.opened.delete(window) || GLib.get_monotonic_time() > this._keep.until)
+            return;
+        if (this._windows().includes(this._keep.window))
+            Main.activateWindow(this._keep.window);
     }
 
     // bottom to top
@@ -463,6 +556,93 @@ export default class ComputerUseExtension extends Extension {
         global.window_group.add_child(this._notice);
     }
 
+    _buildCard() {
+        this._card = new St.BoxLayout({
+            style_class: 'computer-use-card',
+            orientation: Clutter.Orientation.VERTICAL,
+            visible: false,
+            reactive: false,
+        });
+        const row = new St.BoxLayout({style_class: 'computer-use-card-title'});
+        this._cardDot = new St.Widget({
+            style_class: 'computer-use-dot',
+            y_align: Clutter.ActorAlign.CENTER,
+        });
+        this._cardText = new St.Label({
+            style_class: 'computer-use-text',
+            y_align: Clutter.ActorAlign.CENTER,
+        });
+        row.add_child(this._cardDot);
+        row.add_child(this._cardText);
+        this._cardStage = new St.Widget({
+            layout_manager: new Clutter.FixedLayout(),
+            x_align: Clutter.ActorAlign.CENTER,
+            clip_to_allocation: true,
+        });
+        this._cardPicture = new Clutter.Clone();
+        this._cardCursor = new St.Icon({
+            gicon: Gio.icon_new_for_string(`${this.path}/cursor.svg`),
+            icon_size: CARD_CURSOR,
+        });
+        this._cardStage.add_child(this._cardPicture);
+        this._cardStage.add_child(this._cardCursor);
+        this._card.add_child(row);
+        this._card.add_child(this._cardStage);
+        this._card.connect('notify::mapped', () => {
+            if (this._card.mapped)
+                this._pulse(this._cardDot, 90, 700);
+        });
+        Main.uiGroup.add_child(this._card);
+        this._cardView = null;
+        this._cardSignals = [];
+    }
+
+    _showInCard(window) {
+        if (window === this._watched)
+            return;
+        this._cardSignals.forEach(id => this._watched.disconnect(id));
+        this._cardSignals = [];
+        this._watched = window;
+        if (window) {
+            this._cardSignals = [
+                window.connect('size-changed', () => this._placeCard()),
+                window.connect('unmanaging', () => this._showInCard(null)),
+            ];
+            this._cardText.text = `Claude is using ${this._app(window).name}`;
+            this._cardCursor.set_position(CARD_WIDTH / 2, CARD_HEIGHT / 2);
+        }
+        this._cardPicture.source = window?.get_compositor_private() ?? null;
+        this._placeCard();
+    }
+
+    // the app is somewhere you are not looking
+    _inCard() {
+        return this._watched !== null && this._watched !== global.display.focus_window;
+    }
+
+    // Bottom left, showing the whole window. Being drawn here also keeps an app
+    // updating while other windows cover it.
+    _placeCard() {
+        if (!this._inCard()) {
+            this._card.hide();
+            return;
+        }
+        const window = this._watched;
+        const frame = window.get_frame_rect();
+        const buffer = window.get_buffer_rect();
+        const scale = Math.min(CARD_WIDTH / frame.width, CARD_HEIGHT / frame.height, 1);
+        this._cardView = {scale, frame};
+        this._cardStage.set_size(Math.round(frame.width * scale), Math.round(frame.height * scale));
+        this._cardPicture.set_scale(scale, scale);
+        this._cardPicture.set_position((buffer.x - frame.x) * scale, (buffer.y - frame.y) * scale);
+
+        const area = Main.layoutManager.getWorkAreaForMonitor(Main.layoutManager.primaryIndex);
+        const [, height] = this._card.get_preferred_height(-1);
+        this._card.set_position(area.x + MARGIN, area.y + area.height - MARGIN - height);
+        Main.uiGroup.set_child_above_sibling(this._card, null);
+        this._card.show();
+    }
+
     // top right corner, a bit over half the screen high
     _compactRect(area) {
         return {
@@ -492,7 +672,7 @@ export default class ComputerUseExtension extends Extension {
     _placeNotice() {
         if (!this._noticeShown)
             return;
-        const actor = this._saved?.window.get_compositor_private();
+        const actor = this._claude?.get_compositor_private();
         this._notice.visible = !actor || actor.visible;
         const {x, y} = this._noticeRect();
         this._notice.set_position(x, y);
@@ -503,7 +683,6 @@ export default class ComputerUseExtension extends Extension {
         this._noticeShown = true;
         this._notice.show();
         this._placeNotice();
-        this._restacked = global.display.connect('restacked', () => this._placeNotice());
         this._notice.opacity = 0;
         this._notice.ease({
             opacity: 255,
@@ -514,9 +693,6 @@ export default class ComputerUseExtension extends Extension {
 
     _hideNotice() {
         this._noticeShown = false;
-        if (this._restacked)
-            global.display.disconnect(this._restacked);
-        this._restacked = 0;
         for (const actor of [this._notice, this._glow, this._dot])
             actor.remove_all_transitions();
         this._glow.opacity = 255;
@@ -554,19 +730,20 @@ export default class ComputerUseExtension extends Extension {
         Main.uiGroup.set_child_above_sibling(this._cursor, null);
     }
 
-    _ripple(x, y) {
+    _ripple(parent, x, y, size) {
         const ring = new St.Widget({
-            style: 'border: 3px solid #d97757; border-radius: 24px;',
-            width: 48,
-            height: 48,
-            x: x - 24,
-            y: y - 24,
+            style: `border: ${size / 16}px solid #d97757; border-radius: ${size / 2}px;`,
+            width: size,
+            height: size,
+            x: x - size / 2,
+            y: y - size / 2,
             scale_x: 0.2,
             scale_y: 0.2,
         });
         ring.set_pivot_point(0.5, 0.5);
-        Main.uiGroup.add_child(ring);
-        Main.uiGroup.set_child_above_sibling(this._cursor, null);
+        parent.add_child(ring);
+        if (parent === Main.uiGroup)
+            parent.set_child_above_sibling(this._cursor, null);
         ring.ease({
             scale_x: 1,
             scale_y: 1,
@@ -577,46 +754,57 @@ export default class ComputerUseExtension extends Extension {
         });
     }
 
-    _compactClaude() {
-        if (this._saved)
-            return;
+    _followClaude() {
+        this._unfollowClaude();
         const window = this._windows().find(w => this._isClaude(w));
         if (!window)
             return;
-        window.connect('unmanaging', () => this._closing.add(window));
+        this._claude = window;
+        const follow = () => {
+            this._claudeRect = window.get_frame_rect();
+            this._placeNotice();
+        };
+        this._followed = [
+            window.connect('unmanaging', () => {
+                this._closing.add(window);
+                this._claude = null;
+            }),
+            ...['size-changed', 'position-changed'].map(name => window.connect(name, follow)),
+        ];
+        this._shown = window.get_compositor_private().connect('notify::visible', () => this._placeNotice());
+        this._claudeRect = window.get_frame_rect();
+    }
+
+    _unfollowClaude() {
+        const window = this._claude;
+        this._claude = null;
+        this._claudeRect = null;
+        if (!window)
+            return;
+        // still needed while it glides back
+        const [, ...moves] = this._followed;
+        moves.forEach(id => window.disconnect(id));
+        window.get_compositor_private().disconnect(this._shown);
+    }
+
+    _compactClaude() {
+        const window = this._claude;
+        if (this._saved || !window)
+            return;
         const maximized = window.is_maximized();
         const {x, y, width, height} = window.get_frame_rect();
         this._saved = {window, maximized, rect: {x, y, width, height}};
         if (maximized)
             window.unmaximize();
-
-        const compact = this._compactRect(window.get_work_area_current_monitor());
-        this._claudeRect = compact;
-        // apps can end up wider than asked, so follow the real window
-        const follow = () => {
-            this._claudeRect = window.get_frame_rect();
-            this._placeNotice();
-        };
-        this._followed = ['size-changed', 'position-changed'].map(name => window.connect(name, follow));
-        const actor = window.get_compositor_private();
-        this._shown = actor.connect('notify::visible', () => this._placeNotice());
-        this._glide(window, compact, true);
+        this._glide(window, this._compactRect(window.get_work_area_current_monitor()), true);
     }
 
     _restoreClaude() {
         const saved = this._saved;
         this._saved = null;
-        const followed = this._followed;
-        const shown = this._shown;
-        this._claudeRect = null;
-        this._followed = null;
-        this._shown = 0;
         // the window may have been closed in the meantime
         if (!saved || this._closing.has(saved.window) || !this._windows().includes(saved.window))
             return;
-        followed?.forEach(id => saved.window.disconnect(id));
-        if (shown)
-            saved.window.get_compositor_private().disconnect(shown);
         if (saved.maximized)
             saved.window.maximize();
         else

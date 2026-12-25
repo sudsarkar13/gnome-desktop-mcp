@@ -119,7 +119,8 @@ class ScreenshotTests(unittest.TestCase):
         self.assertEqual(size, (800, 600))
         self.assertEqual(picture_size(data), (800, 600))
         self.assertEqual(self.desktop.view, (100, 50, 400, 300, 800, 600))
-        self.assertEqual(self.asked_for("Raise"), [mock.call("Raise", "(u)", 7)])
+        self.assertEqual(self.asked_for("Watch"), [mock.call("Watch", "(u)", 7)])
+        self.assertEqual(self.asked_for("Raise"), [])
         self.assertEqual(self.asked_for("Capture"), [mock.call("Capture", "(u)", 7)])
 
     def test_a_window_picture_is_never_blanked_or_taken_from_the_screen(self):

@@ -30,7 +30,7 @@ def active_desktop():
 def open_window(number=1, app="calc", title="Calculator", x=0, y=0, width=1000, height=500, **more):
     """A window the way the extension lists it."""
     return {"id": number, "pid": number, "app": app, "name": app.title(), "title": title,
-            "showing": True, "x": x, "y": y, "width": width, "height": height, **more}
+            "showing": True, "x": x, "y": y, "width": width, "height": height} | more
 
 
 def quiet_time():

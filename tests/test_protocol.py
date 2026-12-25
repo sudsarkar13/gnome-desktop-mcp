@@ -16,7 +16,7 @@ METHODS = {
     "start_session": "start", "stop_session": "stop", "open_app": "open_app",
     "list_windows": "list_windows", "screenshot": "screenshot",
     "list_elements": "list_elements", "press": "press", "set_text": "set_text",
-    "click": "click", "move_mouse": "move", "drag": "drag", "scroll": "scroll",
+    "click": "click", "move_mouse": "move_mouse", "drag": "drag", "scroll": "scroll",
     "type_text": "type_text", "press_key": "press_key",
 }
 SAMPLES = {"integer": 1, "string": "x"}

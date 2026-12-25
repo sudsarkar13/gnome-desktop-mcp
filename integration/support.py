@@ -3,6 +3,7 @@ import json
 import os
 import select
 import shutil
+import signal
 import subprocess
 import sys
 import time
@@ -39,7 +40,7 @@ class Server:
                    "params": {"name": tool, "arguments": arguments}}
         self.process.stdin.write(json.dumps(message).encode() + b"\n")
 
-    def receive(self, timeout=12):
+    def receive(self, timeout=25):
         end = time.monotonic() + timeout
         while b"\n" not in self.pending:
             if not select.select([self.process.stdout], [], [], max(0, end - time.monotonic()))[0]:
@@ -128,6 +129,21 @@ def use_window(title):
     time.sleep(0.5)
 
 
+def open_menu(program):
+    program.send_signal(signal.SIGUSR1)
+    time.sleep(0.7)
+
+
+def in_front():
+    """The title of the window that has the keyboard."""
+    return evaluate("global.display.focus_window?.title ?? null")
+
+
+def extension(code):
+    """Look at something inside the extension, called `it` in the code."""
+    return evaluate("(it => " + code + ")(Main.extensionManager.lookup('computer-use@local').stateObj)")
+
+
 def stop_sharing():
     """Press the stop button in the top bar."""
     evaluate("Main.panel.statusArea.screenSharing._stopSharing(); 0")
@@ -165,7 +181,8 @@ class DesktopTestCase(unittest.TestCase):
         self.assertEqual(errors, [])
 
     def run_program(self, script, *arguments):
-        program = subprocess.Popen([sys.executable, str(script), *arguments], stdout=subprocess.DEVNULL)
+        program = subprocess.Popen([sys.executable, str(script), *arguments], stdout=subprocess.DEVNULL,
+                                   env={**os.environ, "GDK_DEBUG": "portals"})
         self.programs.append(program)
         return program
 

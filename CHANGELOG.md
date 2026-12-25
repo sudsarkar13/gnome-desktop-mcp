@@ -1,5 +1,19 @@
 # Changelog
 
+## 0.6.0 - 2026-12-25
+
+Working in the background
+
+- Apps are no longer brought to the front to be used. Pressing controls, filling fields and window screenshots work while the app is behind your windows, minimized or on another workspace, and your window keeps the keyboard.
+- A small live preview at the bottom left shows the app being used, with the orange cursor moving inside it. It goes away when you switch to that app yourself.
+- Windows that open along the way stay behind yours.
+- The chat window only moves aside when your real mouse or keyboard is needed, and those wait until you have stopped typing or moving the mouse for a second.
+- After a window screenshot, a click only lands in that window, even if it was moved in the meantime.
+
+Safety
+
+- Whole-screen screenshots only contain the top bar and windows of apps you allowed. Before, the overview, notifications and menus of other apps could show in them.
+
 ## 0.5.0 - 2026-12-25
 
 Safety
