@@ -50,6 +50,14 @@ class FindAppsTests(unittest.TestCase):
             self.assertEqual(server.find_apps("notes"), [editor])
             self.assertEqual(server.find_apps("missing"), [])
 
+    def test_an_app_beats_a_window_that_mentions_it(self):
+        loudio = app("loudio", window("Recordings"))
+        editor = app("code", window("loudio - Visual Studio Code"))
+        with desktop_with(editor, loudio):
+            self.assertEqual(server.find_apps("Loudio"), [loudio])
+        with desktop_with(editor, app("loudio")):  # running, but without a window
+            self.assertEqual(server.find_apps("Loudio"), [])
+
     def test_off_limits_apps_are_never_found(self):
         claude = app("Claude", window("Claude"))
         shell = app("gnome-shell", window("Activities"))
@@ -123,7 +131,7 @@ class ListElementsTests(unittest.TestCase):
 
     def test_fields_that_need_real_typing_say_so(self):
         text = self.listing(FakeNode(role="entry", name="Search", states=(SHOWING, EDITABLE), fillable=False))
-        self.assertEqual(text, "0 entry 'Search' (click it and use type_text)")
+        self.assertEqual(text, "0 entry 'Search' (click it and use type)")
 
     def test_only_controls_containing_some_text(self):
         text = self.listing(FakeNode(name="Save as"), FakeNode(name="Open"), containing="save")
@@ -274,9 +282,9 @@ class OpenAppTests(unittest.TestCase):
         self.launch.assert_not_called()
 
     def test_unknown_app(self):
-        self.apps("Files")
-        with self.assertRaisesRegex(DesktopError, "No installed app"):
-            self.desktop.open_app("nothing")
+        self.apps("Visual Studio Code", "Files", "Claude")
+        with self.assertRaisesRegex(DesktopError, "installed: Files, Visual Studio Code$"):
+            self.desktop.open_app("VS Code")
 
     def test_the_user_is_asked_before_it_opens(self):
         (files,) = self.apps("Files")

@@ -329,7 +329,13 @@ export default class ComputerUseExtension extends Extension {
     }
 
     _app(window) {
-        const app = Shell.WindowTracker.get_default().get_window_app(window);
+        // GNOME counts a dialog as the app it was opened for, even if another program
+        // shows it, such as the file chooser or a system prompt
+        let parent = window;
+        while (parent.get_transient_for())
+            parent = parent.get_transient_for();
+        const app = parent.get_pid() === window.get_pid()
+            ? Shell.WindowTracker.get_default().get_window_app(window) : null;
         const name = window.get_wm_class() ?? '';
         if (!app || app.is_window_backed()) {
             const installed = Shell.AppSystem.get_default().lookup_app(`${name}.desktop`);

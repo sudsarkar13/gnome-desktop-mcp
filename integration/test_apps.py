@@ -3,25 +3,20 @@ import shutil
 import signal
 import time
 import unittest
-from pathlib import Path
 
 from support import (
-    HERE, DesktopTestCase, ToolError, evaluate, find_window, in_front, use_window, wait_for)
+    HERE, DesktopTestCase, ToolError, evaluate, find_window, in_front, install, use_window, wait_for)
 
 GREEN, BLUE = "#00ff00", "#0000ff"
 
 
 class WebTests(DesktopTestCase):
-    """Browsers and Electron apps offer their controls when open_app starts them."""
+    """Browsers and Electron apps offer their controls when open_application starts them."""
 
     def install(self, name, program, options, categories):
         if not shutil.which(program):
             self.skipTest(f"{program} is not installed")
-        folder = Path(os.environ["HOME"], ".local/share/applications")
-        folder.mkdir(parents=True, exist_ok=True)
-        (folder / f"test.{program}.desktop").write_text(
-            f"[Desktop Entry]\nType=Application\nName={name}\nExec={program} {options}\n"
-            f"Categories={categories}\n")
+        install(f"test.{program}", name, f"{program} {options}", categories)
 
     def titles(self):
         return evaluate("global.get_window_actors().map(a => a.meta_window.title)")
@@ -43,9 +38,9 @@ class WebTests(DesktopTestCase):
                      f"--no-first-run --password-store=basic --no-default-browser-check {HERE / 'page.html'}", "Network;WebBrowser;")
         _, user = self.window("test.blue", "Blue", 1000, 700, BLUE)
         use_window("Blue")
-        self.server("start_session")
+        self.start("Test Browser")
         self.addCleanup(self.close, "google-chrome")
-        self.server("open_app", name="Test Browser")
+        self.server("open_application", app="Test Browser")
         wait_for(lambda: any("Test page" in title for title in self.titles()), 20)
         time.sleep(3)
         self.assertEqual(in_front(), "Blue")
@@ -54,35 +49,35 @@ class WebTests(DesktopTestCase):
         self.assertEqual(in_front(), "Blue")
         self.assertEqual(user(), [])
 
-        self.assertIn("(click it and use type_text)",
+        self.assertIn("(click it and use type)",
                       self.server("list_elements", app="Chrome", containing="your name"))
         window = next(number for name, number in self.server.windows().items() if "Chrome" in name)
         x, y = self.server("screenshot", window=window).find(GREEN)
-        self.server("click", x=x, y=y)
-        self.server("type_text", text="Ada")
+        self.click(x, y)
+        self.server("type", text="Ada")
         wait_for(lambda: any("Hello Ada" in title for title in self.titles()))
 
     def test_a_code_editor(self):
         self.install("Test Editor", "code", "--new-window --password-store=basic", "Development;IDE;")
         self.addCleanup(self.close, "com.microsoft.VSCode")
-        self.server("start_session")
-        self.server("open_app", name="Test Editor")
+        self.start("Test Editor")
+        self.server("open_application", app="Test Editor")
         wait_for(lambda: self.lists("Visual Studio Code", "Explorer"), 30)
         window = self.server.windows()["Visual Studio Code"]
         width, height = self.server("screenshot", window=window).size
-        self.server("click", x=width // 2, y=height - 60)
+        self.click(width // 2, height - 60)
         with self.assertRaisesRegex(ToolError, "Typing in Visual Studio Code is not allowed"):
-            self.server("type_text", text="ls")
+            self.server("type", text="ls")
 
 
 class ZoomTests(DesktopTestCase):
     def test_small_things_get_bigger_and_clicks_still_fit(self):
         _, app = self.window("test.green", "Green", 700, 500, GREEN)
-        self.server("start_session")
+        self.start("test.green")
         window = self.server.windows()["test.green"]
         self.server("screenshot", window=window)
-        self.assertEqual(self.server("zoom", x=300, y=100, width=100, height=50).size, (400, 200))
-        self.server("click", x=350, y=150)
+        self.assertEqual(self.server("zoom", region=[300, 100, 400, 150]).size, (400, 200))
+        self.click(350, 150)
         wait_for(lambda: app() == ["pressed"])
 
 
@@ -97,7 +92,7 @@ class MonitorTests(DesktopTestCase):
         self.x, self.y, *_ = self.monitors[1]
         evaluate(f"{find_window('Green')}.move_frame(true, {self.x + 100}, {self.y + 100}); 0")
         time.sleep(0.5)
-        self.server("start_session")
+        self.start("test.green")
         self.window_id = self.server.windows()["test.green"]
         self.server("screenshot", window=self.window_id)
 
@@ -109,13 +104,28 @@ class MonitorTests(DesktopTestCase):
         with self.assertRaisesRegex(ToolError, "The user shares 2"):
             self.server("screenshot", monitor=3)
 
+    def test_windows_return_to_their_monitor(self):
+        self.window("test.blue", "Blue", 400, 300, "#0000ff")
+        for title in ("Claude", "Blue"):
+            evaluate(f"{find_window(title)}.move_to_monitor(1); 0")
+        evaluate(f"{find_window('Claude')}.maximize(); 0")
+        time.sleep(1)
+        places = "global.get_window_actors().map(({meta_window: w}) => [w.title, w.minimized, " \
+                 "...Object.values((({x, y, width, height}) => ({x, y, width, height}))(w.get_frame_rect()))])"
+        before = evaluate(places)
+        self.click(250, 150)
+        self.server("stop_session")
+        time.sleep(1.5)
+        self.assertEqual(evaluate(places), before)
+
     def test_clicks_land_on_the_other_monitor(self):
         before = evaluate("global.get_pointer().slice(0, 2)")
         self.server("screenshot", monitor=2)
-        self.server("click", x=350, y=250)
+        self.click(350, 250)
         self.server("screenshot", window=self.window_id)
-        self.server("click", x=250, y=150)
+        self.click(250, 150)
         wait_for(lambda: self.app() == ["pressed"] * 2)
+        self.server("stop_session")
         self.assertEqual(evaluate("global.get_pointer().slice(0, 2)"), before)
 
 

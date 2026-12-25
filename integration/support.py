@@ -17,6 +17,18 @@ from gi.repository import GdkPixbuf, Gio, GLib  # noqa: E402
 
 HERE = Path(__file__).resolve().parent
 FOLDER = Path(os.environ["TEST_SESSION"])
+APPS = Path(os.environ["HOME"], ".local/share/applications")
+
+
+def install(app_id, name, command="true", categories=""):
+    APPS.mkdir(parents=True, exist_ok=True)
+    entry = APPS / f"{app_id}.desktop"
+    entry.write_text(f"[Desktop Entry]\nType=Application\nName={name}\nExec={command}\nCategories={categories}\n")
+    return entry
+
+
+for colour in ("green", "blue"):  # apps can only be asked for by name if they are installed
+    install(f"test.{colour}", f"test.{colour}")
 
 
 class ToolError(Exception):
@@ -29,22 +41,25 @@ class Server:
     def __init__(self):
         script = Path(os.environ["HOME"], "server.py")
         shutil.copy(HERE.parent / "server.py", script)
-        shutil.copy(HERE.parent / "card.html", script.parent)
         self.process = subprocess.Popen([sys.executable, str(script)], stdin=subprocess.PIPE,
                                         stdout=subprocess.PIPE, bufsize=0)
         self.number = 0
         self.pending = b""
+        self.answers = None  # what to answer to questions in the chat
+        self.asked = []
 
-    def preview(self, seen):
-        """What the card in the chat asks for."""
-        self.send("preview", seen=seen)
-        return self.read()["structuredContent"]
+    def ask_in_chat(self, *answers):
+        """Be a client that can show questions, with a person who gives these answers."""
+        self.answers = list(answers)
+        self.write({"id": 0, "method": "initialize", "params": {"capabilities": {"elicitation": {}}}})
+        self.read()
+
+    def write(self, message):
+        self.process.stdin.write(json.dumps({"jsonrpc": "2.0", **message}).encode() + b"\n")
 
     def send(self, tool, /, **arguments):
         self.number += 1
-        message = {"jsonrpc": "2.0", "id": self.number, "method": "tools/call",
-                   "params": {"name": tool, "arguments": arguments}}
-        self.process.stdin.write(json.dumps(message).encode() + b"\n")
+        self.write({"id": self.number, "method": "tools/call", "params": {"name": tool, "arguments": arguments}})
 
     def read(self, timeout=25):
         end = time.monotonic() + timeout
@@ -53,7 +68,14 @@ class Server:
                 raise TimeoutError("no answer from the server")
             self.pending += os.read(self.process.stdout.fileno(), 1 << 20)
         line, self.pending = self.pending.split(b"\n", 1)
-        return json.loads(line)["result"]
+        message = json.loads(line)
+        if message.get("method") == "elicitation/create":
+            self.asked.append(message["params"]["message"])
+            answer = self.answers.pop(0)
+            if answer:
+                self.write({"id": message["id"], "result": answer})
+            return self.read(timeout)
+        return message["result"]
 
     def receive(self, timeout=25):
         result = self.read(timeout)
@@ -108,6 +130,11 @@ class Picture:
         spots = [(x, y) for y in range(0, self.size[1], 6) for x in range(0, self.size[0], 6)
                  if self.pixel(x, y) == colour]
         return spots[len(spots) // 2] if spots else None
+
+
+def question(apps, reason=""):
+    """How the question about these apps reads in a notification."""
+    return " ".join(filter(None, ("Claude wants to use:", apps, reason, "Allowed until this chat ends.")))
 
 
 def shell(method, signature=None, *args):
@@ -199,6 +226,7 @@ class DesktopTestCase(unittest.TestCase):
     def setUp(self):
         for name in ("questions", "answer"):
             (FOLDER / name).unlink(missing_ok=True)
+        Path(os.environ["HOME"], "permissions.json").unlink(missing_ok=True)
         self.answer("Allow")
         self.programs = []
         self.run_program(HERE / "user.py")
@@ -229,6 +257,13 @@ class DesktopTestCase(unittest.TestCase):
         wait_for(lambda: evaluate(f"!!{find_window(title)}"))
         time.sleep(1)
         return program, lambda: log.read_text().splitlines() if log.exists() else []
+
+    def start(self, *apps, server=None):
+        return (server or self.server)("request_access", apps=apps or ["Calculator"], reason="To test.")
+
+    def click(self, x, y):
+        self.server("request_full_control", reason="To test.")
+        self.server("left_click", coordinate=[x, y])
 
     def answer(self, text):
         (FOLDER / "answer").write_text(text)

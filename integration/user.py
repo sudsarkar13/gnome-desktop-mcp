@@ -60,12 +60,12 @@ PRESS = """(() => {
             buttons.push(actor);
         actor.get_children().forEach(collect);
     };
-    if (!banner || !notification.title.startsWith('Let Claude'))
+    if (!banner || !/^(Let )?Claude /.test(notification.title))
         return '';
     collect(banner);
     if (!buttons.length)
         return '';
-    const text = `${notification.title} ${notification.body ?? ''}`.trim();
+    const text = `${notification.title} ${notification.body ?? ''}`.trim().replace(/\\s+/g, ' ');
     buttons[0].emit('clicked', 1);
     return text;
 })()"""

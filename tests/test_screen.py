@@ -171,26 +171,6 @@ class ScreenshotTests(unittest.TestCase):
                 self.desktop.screenshot()
             pipeline.set_state.assert_called_once_with(Gst.State.NULL)
 
-    def test_the_card_gets_a_small_copy_once(self):
-        self.assertEqual(self.desktop.preview(), {"active": True, "name": None, "cursor": None, "picture": 0})
-        self.desktop.screenshot(window=7)
-        card = self.desktop.preview()
-        self.assertEqual((card["name"], card["picture"]), ("Calc", 1))
-        self.assertEqual(picture_size(base64.b64decode(card["image"].split(",")[1])), (640, 480))
-        self.assertNotIn("image", self.desktop.preview(seen=1))
-
-    def test_see_through_corners_do_not_stop_the_card(self):
-        image = GdkPixbuf.Pixbuf.new(GdkPixbuf.Colorspace.RGB, True, 8, 100, 50)
-        image.fill(0x00000000)
-        self.desktop._show_in_card(image, (0, 0, 100, 50), "Calc")
-        data = base64.b64decode(self.desktop.preview()["image"].split(",")[1])
-        self.assertEqual(picture_size(data), (100, 50))
-
-    def test_the_card_shows_where_the_cursor_is(self):
-        self.desktop.screenshot(window=7)
-        self.desktop._point_in_card(300, 125)
-        self.assertEqual(self.desktop.preview()["cursor"], [0.5, 0.25])
-
 
 class ZoomTests(unittest.TestCase):
     def setUp(self):
@@ -202,26 +182,24 @@ class ZoomTests(unittest.TestCase):
         self.desktop.picture.new_subpixbuf(400, 200, 200, 100).fill(server.MASK_COLOR)
 
     def test_shows_that_part_at_full_size_or_larger(self):
-        data, size = self.desktop.zoom(200, 100, 100, 50)
+        data, size = self.desktop.zoom([200, 100, 300, 150])
         self.assertEqual(size, (800, 400))
         self.assertEqual({pixel(data, 1, 1), pixel(data, 798, 398)}, {HIDDEN})
-        self.assertEqual(self.desktop.zoom(0, 0, 1000, 500)[1], (1366, 683))
+        self.assertEqual(self.desktop.zoom([0, 0, 1000, 500])[1], (1366, 683))
 
     def test_coordinates_still_belong_to_the_screenshot(self):
-        self.desktop.zoom(200, 100, 100, 50)
+        self.desktop.zoom([200, 100, 300, 150])
         self.assertEqual(self.desktop._point(200, 100), (200, 100))
 
-    def test_an_area_over_the_edge_is_cut_off(self):
-        self.assertEqual(self.desktop.zoom(900, 400, 500, 500)[1], (800, 800))
-
-    def test_nothing_to_zoom_into(self):
-        with self.assertRaisesRegex(DesktopError, "outside"):
-            self.desktop.zoom(1000, 0, 10, 10)
-        with self.assertRaisesRegex(DesktopError, "empty"):
-            self.desktop.zoom(0, 0, 0, 10)
+    def test_bad_regions_are_refused(self):
+        for region, words in (([900, 400, 1400, 500], "outside"), ([0, 0, 1001, 10], "outside"),
+                              ([10, 10, 10, 20], "empty"), ([20, 20, 10, 30], "empty")):
+            with self.subTest(region=region):
+                with self.assertRaisesRegex(DesktopError, words):
+                    self.desktop.zoom(region)
         self.desktop.view = None
         with self.assertRaisesRegex(DesktopError, "Take a screenshot first"):
-            self.desktop.zoom(0, 0, 10, 10)
+            self.desktop.zoom([0, 0, 10, 10])
 
 
 def save_screen(width, height, gap):

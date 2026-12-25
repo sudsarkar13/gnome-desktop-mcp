@@ -20,14 +20,15 @@ Not affiliated with Anthropic.
 
 - Presses buttons, flips switches and fills text fields through accessibility, so your mouse and keyboard stay free.
 - Works in windows behind yours, minimized or on another workspace, without bringing them forward.
-- Shows what it is doing in a small card in the chat, with a second, orange cursor that glides to whatever is being pressed. Nothing extra is put on your screen. The card needs a client that supports [MCP Apps](https://modelcontextprotocol.io/extensions/apps/overview).
-- Asks before it uses your real mouse or keyboard, then waits until you stop using them. Meanwhile the Claude desktop window moves to the top right corner and other apps are minimized. Everything goes back to its place afterwards.
+- Asks once for all the apps a task needs, in the chat, and says which of them can run commands or reach all your files.
+- Asks separately before it takes over the screen, which it only needs for things that can't be done in the background. It then waits until you stop using the mouse and keyboard, moves the Claude desktop window to the top right corner, minimizes other apps and works in front of you with an orange cursor. Everything goes back to its place afterwards.
+- Has the same mouse and keyboard tools, with the same names, as the official [computer use tool](https://platform.claude.com/docs/en/agents-and-tools/tool-use/computer-use-tool), including several actions in one call.
 - Stops when you press Esc while it has your mouse.
 - Shows an orange notice with a red recording dot, just above the chat input, so it is clear the screen is in use. It is attached to the chat window and moves with it.
 - Never captures that window or the notice. A whole-screen screenshot shows the wallpaper and allowed apps that lie under them, and a window screenshot shows the whole window even where the chat window covers it. The chat window is also left out of window lists, so only the app being worked on is seen.
 - Takes screenshots of a whole monitor or of a single window, and enlarges parts of them.
 - Presses the buttons of web pages and Electron apps, if it opened the browser or app itself.
-- Asks before each app is used for the first time in a chat, unless you settle it for good in the chat. Apps you haven't allowed are left out of screenshots.
+- Leaves apps you haven't allowed out of screenshots. You can settle the questions about an app for good by saying so in the chat.
 - Asks for screen permission once. You can revoke it at any time.
 
 ## Requirements
@@ -95,36 +96,45 @@ To stop at any moment, use the stop button in the orange indicator on the top ba
 
 ## How it works
 
-1. Claude starts a session. Nothing moves, and you keep working.
+1. You are asked for the apps the task needs. Once you allow them, the session starts. Nothing moves, and you keep working.
 
-2. It opens the app behind your windows and presses controls through accessibility. The card in the chat shows the app and where the orange cursor is.
+2. It opens the app behind your windows and presses controls through accessibility.
 
-3. If an app needs a real click or real typing, you are asked first. Then the chat window moves to the top right corner, other apps are minimized, the app comes to the front and your mouse is borrowed for a moment, as in the picture at the top.
+3. If a step needs a real click or real typing, you are asked whether it may take over the screen. Then the chat window moves to the top right corner, other apps are minimized and the app comes to the front, as in the picture at the top. You can watch it work.
 
 4. It takes a screenshot to check the result, then ends the session and puts everything back. A screenshot of an app is the whole app window, with nothing of the Claude window in it, even where that window sits on top.
 
    ![What Claude gets: only the Calculator window, showing the result 6016](screenshots/what-claude-sees.png)
 
-You get two pointers: your own, and the orange one that is doing the work.
-
 ## Tools
 
 | Tool | What it does | Uses your mouse or keyboard |
 | --- | --- | --- |
-| `start_session` | Starts sharing the screen | No |
-| `open_app` | Opens an installed app by name | No |
+| `request_access` | Asks you for the apps a task needs and starts | No |
+| `request_full_control` | Asks you for the mouse and keyboard | No |
+| `open_application` | Opens an installed app by name | No |
 | `list_windows` | Lists open windows | No |
 | `screenshot` | Captures a monitor or one window | No |
 | `zoom` | Enlarges a part of the last screenshot | No |
 | `list_elements` | Lists an app's buttons, switches and fields | No |
 | `press` | Presses one of those controls | No |
 | `set_text` | Replaces the text in a field | No |
-| `click` | Clicks a point on screen | Yes |
-| `move_mouse` | Moves the pointer | Yes |
-| `drag` | Drags from one point to another | Yes |
+| `left_click` | Clicks a point on screen | Yes |
+| `double_click` | Clicks twice | Yes |
+| `triple_click` | Clicks three times | Yes |
+| `right_click` | Clicks the right button | Yes |
+| `middle_click` | Clicks the middle button | Yes |
+| `left_click_drag` | Drags from one point to another | Yes |
+| `mouse_move` | Moves the pointer | Yes |
+| `left_mouse_down` | Holds the left button | Yes |
+| `left_mouse_up` | Lets go of it | Yes |
+| `cursor_position` | Tells where the pointer is | No |
 | `scroll` | Scrolls at a point | Yes |
-| `type_text` | Types into the focused window | Yes |
-| `press_key` | Presses a key or shortcut | Yes |
+| `type` | Types into the focused window | Yes |
+| `key` | Presses a key or shortcut | Yes |
+| `hold_key` | Holds a key or shortcut for some seconds | Yes |
+| `wait` | Waits some seconds | No |
+| `computer_batch` | Runs several of these in one call | Depends on the actions |
 | `set_permission` | Remembers whether to ask about an app or the mouse | No |
 | `stop_session` | Stops sharing | No |
 
@@ -138,7 +148,7 @@ To take the permission back, open **Revoke Computer Use Access** from the app gr
 /usr/bin/python3 ~/.local/share/claude-computer-use/server.py --revoke
 ```
 
-Apart from that, a notification asks you about each app when it is first needed. Your answer counts until the chat ends. Until you allow an app:
+Apart from that, you are asked about the apps a task needs, all in one question. It appears in the chat if your client supports [MCP elicitation](https://modelcontextprotocol.io/specification/2025-06-18/client/elicitation), and as a notification if not. The client decides what the buttons are called: **Submit** or **Accept** allows, **Decline** refuses. Your answer counts until the chat ends. Until you allow an app:
 
 - its windows and menus are left out of whole-screen screenshots, and their titles out of the window list
 - its controls can't be listed or pressed
@@ -151,16 +161,16 @@ You can settle this for every chat by saying so, for example:
 - "stop asking me about anything"
 - "ask me again"
 
-Allowing something for good shows one last question on your screen, so that text on a web page can't do it in your name. Think twice about allowing everything: it includes browsers where you are signed in, your files and system settings. The choices are kept in `permissions.json` next to the server, and revoking the permission forgets them.
+Allowing something for good by saying so asks you one last time, so that text on a web page can't do it in your name. Think twice about allowing everything: it includes browsers where you are signed in, your files and system settings. The choices are kept in `permissions.json` next to the server, and revoking the permission forgets them.
 
-The chat window, GNOME's panels, notifications and system prompts are always off limits. Terminals and code editors can be clicked but not typed in, because typing there runs commands. An allowed app can still do whatever that app can do, so think about browsers where you are signed in.
+The chat window, GNOME's panels, notifications and system prompts are always off limits. Terminals and code editors can be clicked with the left button but not typed in, because typing there runs commands. An allowed app can still do whatever that app can do, so think about browsers where you are signed in.
 
 Screenshots are kept in memory only. Only one chat can use the desktop at a time, and the extension only answers the server that GNOME is sharing the screen with.
 
 ## Limits
 
-- Some controls only respond to a real click, such as check boxes and clickable list rows. For those the pointer is borrowed for a moment and then put back.
-- Browsers and Electron apps only expose their controls to accessibility when `open_app` starts them. If one is already running, it needs the real mouse and keyboard, or to be closed and opened again. Text fields in them always need real typing.
+- Some controls only respond to a real click, such as check boxes and clickable list rows. For those it has to take over the screen.
+- Browsers and Electron apps only expose their controls to accessibility when `open_application` starts them. If one is already running, it needs the real mouse and keyboard, or to be closed and opened again. Text fields in them always need real typing.
 - Other monitors can only be used if you chose them in GNOME's sharing dialog. To choose again, revoke the permission first.
 - Several monitors were only tested in a headless session, not on real hardware.
 

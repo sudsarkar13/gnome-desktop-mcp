@@ -1,4 +1,5 @@
 import json
+import time
 import unittest
 from unittest import mock
 
@@ -42,6 +43,9 @@ class InputTestCase(unittest.TestCase):
             self.under_pointer = "calc"
         return None
 
+    def left_click(self, x, y):
+        self.desktop.click("left", 1, [x, y])
+
     def sent(self, method):
         return [call.args[2:] for call in self.notify.call_args_list if call.args[0] == method]
 
@@ -84,49 +88,79 @@ class MonitorTests(InputTestCase):
 
 
 class ClickTests(InputTestCase):
-    def test_click_moves_presses_and_puts_the_pointer_back(self):
-        self.desktop.click(100, 50)
+    def test_click_moves_and_presses(self):
+        self.left_click(100, 50)
         self.assertEqual(self.sent(MOTION), [(42, 200, 100)] * 2)
-        self.assertEqual(self.sent(BACK), [(-190, -80)])
         self.assertEqual(self.sent(BUTTON), [(LEFT, 1), (LEFT, 0)])
         self.assertIn(("Point", (0, 200, 100, False)), self.shell_calls)
 
-    def test_pointer_is_not_moved_back_if_its_position_is_unknown(self):
-        self.user_pointer = None
-        self.desktop.click(100, 50)
+    def stop_after_a_click(self, idle):
+        self.left_click(100, 50)
         self.assertEqual(self.sent(BACK), [])
+        self.desktop.last_input = time.monotonic() - 5
+        self.idle.return_value = idle
+        with mock.patch.object(self.desktop, "_call"):
+            self.desktop.stop()
+        return self.sent(BACK)
+
+    def test_the_pointer_goes_back_at_the_end(self):
+        self.assertEqual(self.stop_after_a_click(idle=5), [(-190, -80)])
+
+    def test_the_pointer_stays_if_the_user_has_moved_it(self):
+        self.assertEqual(self.stop_after_a_click(idle=1), [])
+
+    def test_the_pointer_stays_if_its_position_is_unknown(self):
+        self.user_pointer = None
+        self.assertEqual(self.stop_after_a_click(idle=5), [])
 
     def test_right_button(self):
-        self.desktop.click(1, 1, button="right")
+        self.desktop.click("right", 1, [1, 1])
         self.assertEqual(self.sent(BUTTON), [(RIGHT, 1), (RIGHT, 0)])
 
-    def test_unknown_button_is_refused_before_anything_happens(self):
-        with self.assertRaisesRegex(DesktopError, "Unknown button"):
-            self.desktop.click(1, 1, button="side")
+    def test_several_clicks(self):
+        self.desktop.click("left", 3, [1, 1])
+        self.assertEqual(self.sent(BUTTON), [(LEFT, 1), (LEFT, 0)] * 3)
+
+    def test_without_a_point_it_clicks_where_the_pointer_is(self):
+        self.desktop.click("left", 1)
+        self.assertEqual(self.sent(MOTION), [(42, 10, 20)] * 2)
+        self.notify.reset_mock()
+        self.user_pointer = (1200.0, 20.0)
+        with self.assertRaisesRegex(DesktopError, "outside the latest screenshot"):
+            self.desktop.click("left", 1)
+
+    def test_modifiers_are_held_during_the_click(self):
+        self.desktop.click("left", 1, [1, 1], "ctrl+shift")
+        order = [call.args[2:] for call in self.notify.call_args_list if call.args[0] in (KEY, BUTTON)]
+        ctrl, shift = KEYS["ctrl"], KEYS["shift"]
+        self.assertEqual(order, [(ctrl, 1), (shift, 1), (LEFT, 1), (LEFT, 0), (shift, 0), (ctrl, 0)])
+
+    def test_other_keys_are_not_held(self):
+        for keys in ("super", "a", "ctrl+t"):
+            with self.subTest(keys=keys):
+                with self.assertRaisesRegex(DesktopError, "Only shift, ctrl and alt"):
+                    self.desktop.click("left", 1, [1, 1], keys)
         self.notify.assert_not_called()
 
-    def test_click_count_is_kept_between_one_and_three(self):
-        for count, presses in ((0, 1), (2, 2), (9, 3)):
-            with self.subTest(count=count):
-                self.notify.reset_mock()
-                self.desktop.click(1, 1, count=count)
-                self.assertEqual(len(self.sent(BUTTON)), presses * 2)
+    def test_the_pointer_in_screenshot_pixels(self):
+        self.assertEqual(self.desktop.cursor_position(), "X=5,Y=10")
 
     def test_click_outside_the_screenshot_does_nothing(self):
         with self.assertRaises(DesktopError):
-            self.desktop.click(900, 900)
+            self.left_click(900, 900)
         self.notify.assert_not_called()
 
     def test_click_needs_a_session(self):
         self.desktop.session = None
         with self.assertRaisesRegex(DesktopError, "No active desktop session"):
-            self.desktop.click(1, 1)
+            self.left_click(1, 1)
         self.notify.assert_not_called()
 
     def test_move_does_not_click(self):
-        self.desktop.move(100, 50)
-        self.assertEqual(self.sent(MOTION), [(42, 200, 100)])
+        self.desktop.mouse_move([100, 50])
+        self.assertEqual(self.sent(MOTION), [(42, 200, 100)] * 2)
         self.assertEqual(self.sent(BUTTON), [])
+        self.assertEqual(self.sent(BACK), [])
 
 
 class GuardTests(InputTestCase):
@@ -136,14 +170,14 @@ class GuardTests(InputTestCase):
         for cover in ("claude-desktop", "bank"):
             with self.subTest(cover=cover):
                 self.under_pointer = cover
-                self.desktop.click(100, 50)
+                self.left_click(100, 50)
                 self.assertIn(("Raise", (1,)), self.shell_calls)
                 self.assertEqual(self.sent(BUTTON), [(LEFT, 1), (LEFT, 0)])
                 self.notify.reset_mock()
 
     def refused(self):
         with self.assertRaisesRegex(DesktopError, "no app the user allowed"):
-            self.desktop.click(100, 50)
+            self.left_click(100, 50)
         self.assertEqual(self.sent(BUTTON), [])
 
     def test_a_point_without_an_allowed_app_is_refused(self):
@@ -166,11 +200,12 @@ class GuardTests(InputTestCase):
         self.under_pointer = "bank"
         self.windows = [open_window(1, width=1000, height=500), open_window(2)]
         self.desktop.view_window = 1
-        self.desktop.click(100, 50)
+        self.left_click(100, 50)
         self.assertIn(("Raise", (1,)), self.shell_calls)
 
     def test_something_opening_under_the_pointer_stops_the_click(self):
-        with mock.patch.object(self.desktop, "_hits", side_effect=[True, True, False, False]):
+        calc = {"id": 1, "app": "calc", "name": "Calc"}
+        with mock.patch.object(self.desktop, "_hit", side_effect=[calc, None, None]):
             self.refused()
 
     def test_another_window_of_an_allowed_app_is_not_clicked_instead(self):
@@ -182,7 +217,7 @@ class GuardTests(InputTestCase):
     def test_a_window_that_moved_is_still_hit(self):
         self.windows = [open_window(x=300, y=40)]
         self.desktop.view_window = 1
-        self.desktop.click(100, 50)
+        self.left_click(100, 50)
         self.assertEqual(self.sent(MOTION)[0], (42, 500, 140))
 
     def test_a_window_that_was_resized_or_closed_needs_a_new_screenshot(self):
@@ -191,7 +226,7 @@ class GuardTests(InputTestCase):
             with self.subTest(left=left):
                 self.windows = left
                 with self.assertRaisesRegex(DesktopError, "Take a new screenshot"):
-                    self.desktop.click(100, 50)
+                    self.left_click(100, 50)
         self.assertEqual(self.sent(BUTTON), [])
 
     def test_typing_needs_an_allowed_app(self):
@@ -205,7 +240,7 @@ class GuardTests(InputTestCase):
         self.assertEqual(self.sent(KEY), [])
 
     def test_typing_stops_when_the_keyboard_moves_elsewhere(self):
-        with mock.patch.object(self.desktop, "_check_focus", side_effect=[None, None, DesktopError("moved")]):
+        with mock.patch.object(self.desktop, "_check_focus", side_effect=[None] * 3 + [DesktopError("moved")]):
             with self.assertRaises(DesktopError):
                 self.desktop.type_text("abc")
         self.assertEqual(self.sent(KEY), [(ord("a"), 1), (ord("a"), 0)])
@@ -214,8 +249,14 @@ class GuardTests(InputTestCase):
         with mock.patch.object(server, "runs_commands", return_value=True):
             with self.assertRaisesRegex(DesktopError, "can run commands"):
                 self.desktop.type_text("ls")
-            self.desktop.click(100, 50)
-        self.assertEqual(self.sent(KEY), [])
+            self.left_click(100, 50)
+            self.notify.reset_mock()
+            for act in (lambda: self.desktop.click("right", 1, [1, 1]), lambda: self.desktop.click("middle", 1, [1, 1]),
+                        lambda: self.desktop.click("left", 1, [1, 1], "shift"),
+                        lambda: self.desktop.drag([1, 1], [9, 9]), self.desktop.hold_button):
+                with self.assertRaisesRegex(DesktopError, "Only plain left clicks"):
+                    act()
+        self.assertEqual(self.sent(KEY) + self.sent(BUTTON), [])
 
     def test_system_shortcuts_are_refused(self):
         for keys in ("super", "Super+a", "alt+F2", "alt+Tab", "ctrl+alt+t", "Print"):
@@ -244,23 +285,38 @@ class TakeOverTests(InputTestCase):
         self.now += seconds
 
     def test_the_chat_window_makes_room_once(self):
-        self.desktop.click(100, 50)
+        self.left_click(100, 50)
         self.desktop.type_text("a")
         self.assertEqual(self.shell_calls.count(("TakeOver", ())), 1)
+
+    def test_nothing_is_taken_over_without_full_control(self):
+        self.desktop.may_take_over = None
+        with mock.patch.object(server, "ask") as ask:
+            for act in (lambda: self.left_click(100, 50), lambda: self.desktop.type_text("a"),
+                        lambda: self.desktop.mouse_move([1, 1]), lambda: self.desktop.scroll("down", 1, [1, 1])):
+                with self.assertRaisesRegex(DesktopError, "Call request_full_control"):
+                    act()
+        ask.assert_not_called()
+        self.notify.assert_not_called()
+        self.assertNotIn(("TakeOver", ()), self.shell_calls)
 
     def test_the_user_is_asked_once(self):
         self.desktop.may_take_over = None
         with mock.patch.object(server, "ask", return_value=True) as ask:
-            self.desktop.click(100, 50)
-            self.desktop.type_text("a")
+            self.desktop.request_full_control("To draw a circle.")
+            self.desktop.request_full_control("To draw a circle.")
         ask.assert_called_once()
+        self.assertIn("To draw a circle.", ask.call_args.args[1])
+        self.assertNotIn(("TakeOver", ()), self.shell_calls)
+        self.left_click(100, 50)
+        self.assertIn(("TakeOver", ()), self.shell_calls)
 
     def test_a_refusal_sticks_and_nothing_happens(self):
         self.desktop.may_take_over = None
         with mock.patch.object(server, "ask", return_value=False) as ask:
-            for act in (lambda: self.desktop.click(100, 50), lambda: self.desktop.press_key("a")):
+            for _ in range(2):
                 with self.assertRaisesRegex(DesktopError, "does not want"):
-                    act()
+                    self.desktop.request_full_control("")
         ask.assert_called_once()
         self.notify.assert_not_called()
         self.assertNotIn(("TakeOver", ()), self.shell_calls)
@@ -270,7 +326,7 @@ class TakeOverTests(InputTestCase):
         with mock.patch.object(server, "ask", return_value=None) as ask:
             for _ in range(2):
                 with self.assertRaisesRegex(DesktopError, "has not answered"):
-                    self.desktop.click(100, 50)
+                    self.desktop.request_full_control("")
         self.assertEqual(ask.call_count, 2)
 
     def test_stopping_takes_the_permission_back(self):
@@ -279,14 +335,14 @@ class TakeOverTests(InputTestCase):
 
     def test_waits_while_the_user_is_busy(self):
         self.idle.side_effect = [0.1, 0.0, 0.3, 1.5]
-        self.desktop.click(100, 50)
+        self.left_click(100, 50)
         self.assertEqual(self.idle.call_count, 4)
         self.assertEqual(self.sent(BUTTON), [(LEFT, 1), (LEFT, 0)])
 
     def test_gives_up_when_the_user_stays_busy(self):
         self.idle.return_value = 0.1
         with self.assertRaisesRegex(DesktopError, "busy"):
-            self.desktop.click(100, 50)
+            self.left_click(100, 50)
         self.assertEqual(self.sent(BUTTON), [])
         self.assertNotIn(("TakeOver", ()), self.shell_calls)
         self.assertGreater(self.now, 1000 + server.USER_WAIT)
@@ -294,7 +350,7 @@ class TakeOverTests(InputTestCase):
     def test_its_own_input_is_not_mistaken_for_the_user(self):
         self.desktop.last_input = self.now - 0.3
         self.idle.return_value = 0.3
-        self.desktop.click(100, 50)
+        self.left_click(100, 50)
         self.idle.assert_called_once()
 
     def test_a_session_stopped_while_waiting_ends_the_wait(self):
@@ -304,13 +360,13 @@ class TakeOverTests(InputTestCase):
 
         self.idle.side_effect = stop
         with self.assertRaisesRegex(DesktopError, "No active desktop session"):
-            self.desktop.click(100, 50)
+            self.left_click(100, 50)
         self.idle.assert_called_once()
 
 
 class DragTests(InputTestCase):
     def test_drag_holds_the_button_from_start_to_end(self):
-        self.desktop.drag(0, 0, 100, 50)
+        self.desktop.drag([0, 0], [100, 50])
         calls = [(call.args[0], call.args[2:]) for call in self.notify.call_args_list]
         pressed = calls.index((BUTTON, (LEFT, 1)))
         released = calls.index((BUTTON, (LEFT, 0)))
@@ -321,15 +377,41 @@ class DragTests(InputTestCase):
 
     def test_bad_target_is_refused_before_anything_happens(self):
         with self.assertRaises(DesktopError):
-            self.desktop.drag(0, 0, 9999, 0)
+            self.desktop.drag([0, 0], [9999, 0])
         self.notify.assert_not_called()
 
     def test_button_is_released_when_the_drag_fails(self):
         # the first two moves belong to arriving at the start point
-        with mock.patch.object(self.desktop, "move", side_effect=[None, None, DesktopError("lost")]):
+        with mock.patch.object(self.desktop, "_move", side_effect=[None, None, DesktopError("lost")]):
             with self.assertRaises(DesktopError):
-                self.desktop.drag(0, 0, 100, 50)
+                self.desktop.drag([0, 0], [100, 50])
         self.assertEqual(self.sent(BUTTON), [(LEFT, 1), (LEFT, 0)])
+
+
+class HeldButtonTests(InputTestCase):
+    def test_it_stays_down_until_released(self):
+        self.desktop.hold_button()
+        self.desktop.mouse_move([100, 50])
+        self.assertEqual(self.sent(BUTTON), [(LEFT, 1)])
+        with self.assertRaisesRegex(DesktopError, "already held"):
+            self.desktop.hold_button()
+        self.desktop.release_button()
+        self.desktop.release_button()
+        self.assertEqual(self.sent(BUTTON), [(LEFT, 1), (LEFT, 0)])
+
+    def test_it_is_not_carried_over_other_apps(self):
+        self.desktop.hold_button()
+        self.under_pointer, self.windows = "bank", [open_window(2, "bank")]
+        with self.assertRaisesRegex(DesktopError, "no app the user allowed"):
+            self.desktop.mouse_move([100, 50])
+        self.assertEqual(self.sent(MOTION), [])
+
+    def test_stopping_releases_it(self):
+        self.desktop.hold_button()
+        with mock.patch.object(self.desktop, "_call"):
+            self.desktop.stop()
+        self.assertEqual(self.sent(BUTTON), [(LEFT, 1), (LEFT, 0)])
+        self.assertFalse(self.desktop.button_held)
 
 
 class ScrollTests(InputTestCase):
@@ -338,24 +420,20 @@ class ScrollTests(InputTestCase):
                                 ("left", (1, -1)), ("right", (1, 1))):
             with self.subTest(direction=direction):
                 self.notify.reset_mock()
-                self.desktop.scroll(1, 1, direction, amount=2)
+                self.desktop.scroll(direction, 2, [1, 1])
                 self.assertEqual(self.sent(AXIS), [step, step])
 
-    def test_amount_is_kept_between_one_and_twenty(self):
-        for amount, steps in ((0, 1), (99, 20)):
+    def test_amounts_out_of_range_are_refused(self):
+        for amount in (0, 101):
             with self.subTest(amount=amount):
-                self.notify.reset_mock()
-                self.desktop.scroll(1, 1, "down", amount=amount)
-                self.assertEqual(len(self.sent(AXIS)), steps)
+                with self.assertRaisesRegex(DesktopError, "scroll_amount must be from 1 to 100"):
+                    self.desktop.scroll("down", amount, [1, 1])
+        self.notify.assert_not_called()
 
     def test_unknown_direction_is_refused(self):
         with self.assertRaisesRegex(DesktopError, "Unknown direction"):
-            self.desktop.scroll(1, 1, "sideways")
+            self.desktop.scroll("sideways", 1, [1, 1])
         self.notify.assert_not_called()
-
-    def test_pointer_is_put_back_afterwards(self):
-        self.desktop.scroll(1, 1, "down")
-        self.assertEqual(len(self.sent(BACK)), 1)
 
 
 class KeyboardTests(InputTestCase):
@@ -417,20 +495,55 @@ class KeyboardTests(InputTestCase):
                          [mock.call(KEYS["ctrl"], True), mock.call(ord("c"), True),
                           mock.call(KEYS["ctrl"], False)])
 
+    def test_a_key_can_be_repeated(self):
+        self.desktop.press_key("Tab", repeat=3)
+        self.assertEqual(self.sent(KEY), [(KEYS["tab"], 1), (KEYS["tab"], 0)] * 3)
+        for repeat in (0, 101):
+            with self.assertRaisesRegex(DesktopError, "repeat must be from 1 to 100"):
+                self.desktop.press_key("Tab", repeat=repeat)
+
+    def test_a_key_can_be_held(self):
+        with mock.patch.object(self.desktop, "_pause") as pause:
+            self.desktop.hold_key("shift+Down", 2)
+        pause.assert_called_once_with(2)
+        shift, down = KEYS["shift"], KEYS["down"]
+        self.assertEqual(self.sent(KEY), [(shift, 1), (down, 1), (down, 0), (shift, 0)])
+
+    def test_escape_is_not_held(self):
+        with self.assertRaisesRegex(DesktopError, "stops you with it"):
+            self.desktop.hold_key("Escape", 2)
+        with self.assertRaisesRegex(DesktopError, "duration must be"):
+            self.desktop.hold_key("a", 101)
+        self.notify.assert_not_called()
+
     def test_unknown_key_presses_nothing(self):
         with self.assertRaises(DesktopError):
             self.desktop.press_key("ctrl+nope")
         self.notify.assert_not_called()
 
 
+class WaitTests(unittest.TestCase):
+    def test_waiting_ends_with_the_session(self):
+        desktop = active_desktop()
+        started = time.monotonic()
+        desktop.wait(0.3)
+        self.assertGreaterEqual(time.monotonic() - started, 0.3)
+        with mock.patch.object(desktop, "_require", side_effect=DesktopError("ended")):
+            with self.assertRaisesRegex(DesktopError, "ended"):
+                desktop.wait(100)
+        with self.assertRaisesRegex(DesktopError, "duration must be from 0 to 100"):
+            desktop.wait(101)
+
+
 class NoSessionTests(unittest.TestCase):
     def test_every_action_needs_a_session(self):
         desktop = idle_desktop()
         actions = {
-            "list_windows": (), "screenshot": (), "open_app": ("calculator",),
-            "list_elements": ("calc",), "press": (0,), "set_text": (0, "x"),
-            "click": (1, 1), "move": (1, 1), "drag": (1, 1, 2, 2),
-            "scroll": (1, 1, "up"), "type_text": ("a",), "press_key": ("a",),
+            "request_full_control": ("",), "list_windows": (), "screenshot": (), "zoom": ([0, 0, 1, 1],),
+            "open_app": ("calculator",), "list_elements": ("calc",), "press": (0,), "set_text": (0, "x"),
+            "click": ("left", 1, [1, 1]), "mouse_move": ([1, 1],), "drag": ([1, 1], [2, 2]),
+            "hold_button": (), "release_button": (), "cursor_position": (), "scroll": ("up", 1, [1, 1]),
+            "type_text": ("a",), "press_key": ("a",), "hold_key": ("a", 1), "wait": (1,),
         }
         for name, args in actions.items():
             with self.subTest(action=name):

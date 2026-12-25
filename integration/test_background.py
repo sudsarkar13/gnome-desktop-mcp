@@ -1,7 +1,7 @@
 import time
 
 from support import (
-    KEYBOARD, DesktopTestCase, Picture, ToolError, alt_tab, evaluate, extension, find_window, in_front,
+    KEYBOARD, DesktopTestCase, ToolError, alt_tab, evaluate, extension, find_window, in_front,
     press_escape, use_window, wait_for)
 
 GREEN, BLUE, RED = "#00ff00", "#0000ff", "#ff0000"
@@ -21,10 +21,7 @@ class BackgroundTestCase(DesktopTestCase):
         self.window("claude.test", "Claude", 600, 400, RED)
         _, self.user = self.window("test.blue", "Blue", 1000, 700, BLUE)
         use_window("Blue")
-        self.server("start_session")
-
-    def card(self, seen=0):
-        return self.server.preview(seen)
+        self.start("test.green")
 
 
 class WorkingBehindTests(BackgroundTestCase):
@@ -64,7 +61,7 @@ class WorkingBehindTests(BackgroundTestCase):
         wait_for(lambda: evaluate(f"!!{find_window('Green 2')}"))
         time.sleep(1)
         self.assertEqual(in_front(), "Blue")
-        self.server("open_app", name="Calculator")
+        self.server("open_application", app="Calculator")
         wait_for(lambda: evaluate(f"!!{find_window('Calculator')}"))
         time.sleep(1)
 
@@ -103,20 +100,6 @@ class WorkingBehindTests(BackgroundTestCase):
         self.assertEqual(in_front(), "White")
         use_window("Blue")
 
-    def test_the_card_in_the_chat_shows_the_app(self):
-        self.assertEqual(self.card(), {"active": True, "name": None, "cursor": None, "picture": 0})
-        self.server("press", element=self.server.element("Green", "Go"))
-        card = self.card()
-        self.assertEqual((card["active"], card["picture"]), (True, 1))
-        picture = Picture(card["image"].split(",")[1])
-        self.assertAlmostEqual(picture.size[0] / picture.size[1], 700 / 500, delta=0.02)
-        # the cursor points at the button in the middle of the header
-        self.assertAlmostEqual(card["cursor"][0], 0.5, delta=0.05)
-        self.assertNotIn("image", self.card(seen=1))
-        self.server("stop_session")
-        self.assertEqual(self.card()["active"], False)
-        self.assertNotIn("image", self.card())
-
     def test_nothing_is_drawn_or_recorded_while_waiting(self):
         self.server("press", element=self.server.element("Green", "Go"))
         self.assertFalse(extension("it._cursor.visible"))
@@ -130,12 +113,12 @@ class WorkingBehindTests(BackgroundTestCase):
 
 
 class TakingOverTests(BackgroundTestCase):
-    QUESTION = "Let Claude use your mouse and keyboard?"
+    QUESTION = "Claude wants full control of your screen"
 
-    def click(self):
+    def click_go(self):
         window = self.server.windows()["test.green"]
         width, _ = self.server("screenshot", window=window).size
-        self.server("click", x=width // 2, y=150)
+        self.click(width // 2, 150)
 
     def layout(self):
         """Every window with its place, bottom to top, and the one with the keyboard."""
@@ -150,7 +133,7 @@ class TakingOverTests(BackgroundTestCase):
         self.window("test.pink", "Pink")
         use_window("Blue")
         before = self.layout()
-        self.click()
+        self.click_go()
         wait_for(lambda: self.app() == ["pressed"])
         self.assertEqual(in_front(), "Green")
         away = {title: minimized for title, minimized, *_ in self.layout()[0]}
@@ -161,13 +144,47 @@ class TakingOverTests(BackgroundTestCase):
         self.assertEqual(self.layout(), before)
         self.assertEqual(len([q for q in self.questions() if q.startswith(self.QUESTION)]), 1)
 
+    def test_large_windows_come_back_too(self):
+        for title, change in (("Claude", "maximize"), ("Blue", "maximize"), ("Claude", "make_fullscreen")):
+            with self.subTest(title=title, change=change):
+                evaluate(f"{find_window(title)}.{change}(); 0")
+                time.sleep(0.8)
+                use_window("Blue")
+                time.sleep(0.8)
+                before = self.layout()
+                self.start("test.green")
+                self.click_go()
+                self.server("stop_session")
+                time.sleep(1.5)
+                self.assertEqual(self.layout(), before)
+
+    def test_the_mouse_can_be_settled(self):
+        self.server("set_permission", what="mouse", answer="always")
+        self.click_go()
+        self.server("stop_session")
+        self.assertFalse([q for q in self.questions() if q.startswith(self.QUESTION)])
+        self.server("set_permission", what="mouse", answer="never")
+        self.start("test.green")
+        with self.assertRaisesRegex(ToolError, "does not want their mouse"):
+            self.click_go()
+
+    def test_nothing_is_taken_without_asking(self):
+        before = self.layout()
+        self.server("screenshot", window=self.server.windows()["test.green"])
+        with self.assertRaisesRegex(ToolError, "Call request_full_control"):
+            self.server("left_click", coordinate=[350, 150])
+        self.server("request_full_control", reason="To test.")
+        time.sleep(1)
+        self.assertEqual(self.layout(), before)
+        self.assertEqual(self.app(), [])
+
     def test_a_refusal_leaves_everything_alone(self):
         self.server("list_elements", app="Green")
         before = self.layout()
         self.answer("Don't allow")
         for _ in range(2):
             with self.assertRaisesRegex(ToolError, "does not want their mouse"):
-                self.click()
+                self.click_go()
         self.assertEqual(self.layout(), before)
         self.server("press", element=self.server.element("Green", "Go"))
         wait_for(lambda: self.app() == ["pressed"])
@@ -175,12 +192,12 @@ class TakingOverTests(BackgroundTestCase):
 
     def test_escape_stops_it(self):
         before = self.layout()
-        self.click()
+        self.click_go()
         press_escape()
         time.sleep(1.5)
         self.assertEqual(self.layout(), before)
         with self.assertRaisesRegex(ToolError, "may have stopped sharing"):
-            self.server("click", x=5, y=5)
+            self.click(5, 5)
         # and it belongs to the apps again
         press_escape()
         wait_for(lambda: "key Escape" in self.user())
@@ -192,8 +209,8 @@ class TakingOverTests(BackgroundTestCase):
         self.server("list_windows")
 
     def test_the_apps_own_escape_reaches_it(self):
-        self.click()
-        self.server("press_key", keys="Escape")
+        self.click_go()
+        self.server("key", text="Escape")
         wait_for(lambda: "key Escape" in self.app())
         self.server("list_windows")
         press_escape()
@@ -204,6 +221,7 @@ class TakingOverTests(BackgroundTestCase):
     def test_a_click_waits_for_the_user(self):
         window = self.server.windows()["test.green"]
         self.server("screenshot", window=window)
+        self.server("request_full_control", reason="To test.")
         self.addCleanup(evaluate, "GLib.source_remove(globalThis.typing); 0")
         evaluate(KEYBOARD + """
             globalThis.typing = GLib.timeout_add(0, 300, () => {
@@ -211,7 +229,7 @@ class TakingOverTests(BackgroundTestCase):
                 return true;
             }); 0""")
         time.sleep(1)
-        self.server.send("click", x=350, y=150)
+        self.server.send("left_click", coordinate=[350, 150])
         with self.assertRaises(TimeoutError):
             self.server.receive(4)
         self.assertEqual(in_front(), "Blue")

@@ -1,5 +1,30 @@
 # Changelog
 
+## 0.10.0 - 2026-12-26
+
+Permission
+
+- You are asked once for all the apps a task needs, with a note about those that can run commands or reach all your files. The new tool `request_access` replaces `start_session`.
+- Taking over the screen is a question of its own, with the new tool `request_full_control`. Until you agree, everything stays in the background: a click no longer brings up that question by itself.
+- Questions now appear in the chat instead of as a notification, and wait there until you answer. It needs a client that supports MCP elicitation. Others still get the notification.
+- Right clicks, middle clicks, drags and clicks with a key held are refused in terminals and code editors, because they can paste into them.
+
+Tools
+
+- The mouse and keyboard tools now have the names and arguments of the official computer use tool. `click`, `move_mouse`, `drag`, `type_text`, `press_key` and `open_app` became `left_click`, `mouse_move`, `left_click_drag`, `type`, `key` and `open_application`, and `zoom` takes a `region`.
+- New: `double_click`, `triple_click`, `right_click`, `middle_click`, `left_mouse_down`, `left_mouse_up`, `cursor_position`, `hold_key` and `wait`. Clicks and scrolling can hold shift, ctrl or alt, and `key` can repeat.
+- New: `computer_batch` runs several actions in one call and stops at the first that fails.
+- The preview card in the chat is gone. Screenshots are part of the chat anyway.
+- The pointer goes back to where you had it when the session ends, not after every click.
+
+Fixes
+
+- A file chooser or system prompt that another program shows for an allowed app no longer counts as that app. It could be seen and clicked without asking.
+- An app that runs without a window, such as one that waits in the background, is no longer asked about. There was nothing to use in it, and the question came under a name that saved permissions don't know.
+- Asking for an app by name no longer picks another app whose window title mentions it, such as an editor with a project of that name.
+- When no installed app has the name you used, such as "VS Code" for Visual Studio Code, Claude is told what the installed apps are called. So "always allow VS Code" now finds the right one.
+- More tests on windows returning to their place: maximized, fullscreen and on a second monitor.
+
 ## 0.9.0 - 2026-12-25
 
 - The preview has moved from the bottom left of the screen into the chat, as a card that shows the last picture of the app and where the cursor is. It needs a client that supports MCP Apps.

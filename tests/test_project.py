@@ -6,8 +6,6 @@ from pathlib import Path
 
 import server
 
-from .helpers import model_tools
-
 ROOT = Path(__file__).resolve().parent.parent
 
 
@@ -85,7 +83,7 @@ class ReleaseTests(unittest.TestCase):
 
     def test_readme_lists_every_tool(self):
         documented = set(re.findall(r"^\| `(\w+)` \|", read("README.md"), re.M))
-        self.assertEqual(documented, {tool["name"] for tool in model_tools()})
+        self.assertEqual(documented, {tool["name"] for tool in server.TOOLS})
 
     def test_revoke_launcher_runs_the_installed_server(self):
         launcher = read("computer-use-revoke.desktop.in")

@@ -10,17 +10,18 @@ from unittest import mock
 
 import server
 
-from .helpers import idle_desktop, model_tools
+from .helpers import idle_desktop
 
 METHODS = {
-    "start_session": "start", "stop_session": "stop", "open_app": "open_app",
-    "list_windows": "list_windows", "screenshot": "screenshot", "zoom": "zoom",
-    "list_elements": "list_elements", "press": "press", "set_text": "set_text",
-    "click": "click", "move_mouse": "move_mouse", "drag": "drag", "scroll": "scroll",
-    "type_text": "type_text", "press_key": "press_key", "preview": "preview",
-    "set_permission": "set_permission",
+    "request_access": "request_access", "request_full_control": "request_full_control",
+    "stop_session": "stop", "open_application": "open_app", "list_windows": "list_windows",
+    "screenshot": "screenshot", "zoom": "zoom", "list_elements": "list_elements", "press": "press",
+    "set_text": "set_text", "left_click_drag": "drag", "mouse_move": "mouse_move",
+    "left_mouse_down": "hold_button", "left_mouse_up": "release_button", "cursor_position": "cursor_position",
+    "scroll": "scroll", "type": "type_text", "key": "press_key", "hold_key": "hold_key", "wait": "wait",
+    "set_permission": "set_permission", **dict.fromkeys(server.CLICKS, "click"),
 }
-SAMPLES = {"integer": 1, "string": "x"}
+SAMPLES = {"integer": 1, "number": 1, "string": "x", "array": [1, 1]}
 
 
 def sample_arguments(tool):
@@ -37,7 +38,7 @@ class HandleTests(unittest.TestCase):
                                               "params": {"protocolVersion": "2024-11-05"}})
         self.assertEqual(result["protocolVersion"], "2024-11-05")
         self.assertEqual(result["serverInfo"]["name"], "linux-desktop")
-        self.assertEqual(result["capabilities"], {"tools": {}, "resources": {}})
+        self.assertEqual(result["capabilities"], {"tools": {}})
         self.assertEqual(result["instructions"], server.INSTRUCTIONS)
 
     def test_initialize_has_a_default_protocol_version(self):
@@ -54,22 +55,6 @@ class HandleTests(unittest.TestCase):
     def test_unknown_method(self):
         self.assertIsNone(server.handle(self.desktop, {"method": "prompts/list"}))
 
-    def test_the_card_can_be_read(self):
-        listed = server.handle(self.desktop, {"method": "resources/list"})["resources"]
-        start = next(tool for tool in server.TOOLS if tool["name"] == "start_session")
-        self.assertEqual([card["uri"] for card in listed], [start["_meta"]["ui"]["resourceUri"]])
-        card, = server.handle(self.desktop, {"method": "resources/read",
-                                             "params": {"uri": listed[0]["uri"]}})["contents"]
-        self.assertEqual(card["mimeType"], "text/html;profile=mcp-app")
-        self.assertIn("<!DOCTYPE html>", card["text"])
-        self.assertIsNone(server.handle(self.desktop, {"method": "resources/read",
-                                                       "params": {"uri": "file:///etc/passwd"}}))
-
-    def test_the_cards_own_tool_is_kept_from_the_model(self):
-        preview = next(tool for tool in server.TOOLS if tool["name"] == "preview")
-        self.assertEqual(preview["_meta"], {"ui": {"visibility": ["app"]}})
-        self.assertEqual(self.call("preview")["structuredContent"]["active"], False)
-
     def call(self, name, arguments=None):
         params = {"name": name, "arguments": arguments} if arguments is not None else {"name": name}
         return server.handle(self.desktop, {"method": "tools/call", "params": params})
@@ -85,8 +70,8 @@ class HandleTests(unittest.TestCase):
         self.assertIn("Unknown tool", result["content"][0]["text"])
 
     def test_wrong_arguments_are_an_error_not_a_crash(self):
-        self.assertTrue(self.call("click", {"x": 1})["isError"])
-        self.assertTrue(self.call("click", {"x": 1, "y": 1, "colour": "red"})["isError"])
+        self.assertTrue(self.call("zoom")["isError"])
+        self.assertTrue(self.call("left_click", {"coordinate": [1, 1], "colour": "red"})["isError"])
 
     def test_tool_without_arguments(self):
         result = self.call("stop_session")
@@ -133,21 +118,21 @@ class ToolDefinitionTests(unittest.TestCase):
     def test_every_tool_is_known_and_has_a_unique_name(self):
         names = [tool["name"] for tool in server.TOOLS]
         self.assertEqual(len(names), len(set(names)))
-        self.assertEqual(set(names), set(METHODS))
+        self.assertEqual(set(names), {*METHODS, "computer_batch"})
 
     def test_schemas_describe_what_the_methods_take(self):
-        for tool in server.TOOLS:
-            with self.subTest(tool=tool["name"]):
-                schema = tool["inputSchema"]
-                parameters = inspect.signature(getattr(server.Desktop, METHODS[tool["name"]])).parameters
-                accepted = set(parameters) - {"self"}
+        for name, method in METHODS.items():
+            with self.subTest(tool=name):
+                schema = next(tool for tool in server.TOOLS if tool["name"] == name)["inputSchema"]
+                parameters = inspect.signature(getattr(server.Desktop, method)).parameters
+                accepted = set(parameters) - {"self", *(("button", "count") if name in server.CLICKS else ())}
                 required = {name for name in accepted if parameters[name].default is parameters[name].empty}
                 self.assertFalse(schema["additionalProperties"])
                 self.assertLessEqual(set(schema["properties"]), accepted)
                 self.assertEqual(set(schema["required"]), required)
 
     def test_text_limits_match_what_the_server_enforces(self):
-        for name in ("type_text", "set_text"):
+        for name in ("type", "set_text"):
             tool = next(tool for tool in server.TOOLS if tool["name"] == name)
             self.assertEqual(tool["inputSchema"]["properties"]["text"]["maxLength"], server.MAX_TEXT)
 
@@ -161,15 +146,16 @@ class ToolDefinitionTests(unittest.TestCase):
 
     def test_tools_that_can_change_things_in_an_app_are_marked(self):
         destructive = {tool["name"] for tool in server.TOOLS if tool["annotations"]["destructiveHint"]}
-        self.assertEqual(destructive, {"press", "set_text", "click", "drag", "type_text", "press_key"})
+        self.assertEqual(destructive, {
+            "press", "set_text", *server.CLICKS, "left_click_drag", "left_mouse_down", "left_mouse_up", "type",
+            "key", "hold_key", "computer_batch"})
 
     def test_every_tool_reaches_its_method(self):
-        for tool in model_tools():
+        for tool in server.TOOLS[:-1]:
             name = tool["name"]
             with self.subTest(tool=name):
                 desktop = mock.MagicMock()
                 desktop.screenshot.return_value = desktop.zoom.return_value = (b"png", (10, 5))
-                desktop.start.return_value = desktop.stop.return_value = "ok"
                 server.run_tool(desktop, name, sample_arguments(tool))
                 self.assertTrue(getattr(desktop, METHODS[name]).called)
 
@@ -184,9 +170,82 @@ class ToolDefinitionTests(unittest.TestCase):
 
     def test_tools_that_use_the_real_mouse_or_keyboard_say_so(self):
         for tool in server.TOOLS:
-            if tool["name"] in ("click", "move_mouse", "drag", "scroll", "type_text", "press_key"):
+            if tool["name"] in (*server.CLICKS, "left_click_drag", "mouse_move", "scroll", "type", "key", "hold_key"):
                 with self.subTest(tool=tool["name"]):
+                    self.assertIn("Needs full control", tool["description"])
                     self.assertFalse(tool["annotations"]["readOnlyHint"])
+
+
+class OfficialToolTests(unittest.TestCase):
+    """The names and arguments are those of computer_toolset_20260801."""
+
+    MEMBERS = {
+        "screenshot": (), "zoom": ("region",), "left_click": ("coordinate", "text"),
+        "right_click": ("coordinate", "text"), "middle_click": ("coordinate", "text"),
+        "double_click": ("coordinate", "text"), "triple_click": ("coordinate", "text"),
+        "left_click_drag": ("start_coordinate", "coordinate", "text"), "mouse_move": ("coordinate",),
+        "left_mouse_down": (), "left_mouse_up": (), "cursor_position": (),
+        "scroll": ("scroll_direction", "scroll_amount", "coordinate", "text"), "type": ("text",),
+        "key": ("text", "repeat"), "hold_key": ("text", "duration"), "wait": ("duration",),
+    }
+
+    def test_every_member_is_there(self):
+        tools = {tool["name"]: tool["inputSchema"] for tool in server.TOOLS}
+        for name, arguments in self.MEMBERS.items():
+            with self.subTest(member=name):
+                extra = {"window", "monitor"} if name == "screenshot" else set()
+                self.assertEqual(set(tools[name]["properties"]) - extra, set(arguments))
+
+
+class BatchTests(unittest.TestCase):
+    def setUp(self):
+        self.desktop = mock.MagicMock(picture="picture", view="before", view_window=1)
+        self.desktop.screenshot.side_effect = self.screenshot
+        self.seen = []
+        self.desktop.click.side_effect = lambda *_, **__: self.seen.append(self.desktop.view)
+
+    def screenshot(self, **_):
+        self.desktop.view = "after"
+        return b"png", (10, 5)
+
+    def run_batch(self, *actions):
+        result = server.handle(self.desktop, {"method": "tools/call", "params": {
+            "name": "computer_batch", "arguments": {"actions": list(actions)}}})
+        return result, [block.get("text", block["type"]) for block in result["content"]]
+
+    def test_actions_run_in_order(self):
+        result, texts = self.run_batch({"action": "left_click", "coordinate": [1, 2]}, {"action": "type", "text": "hi"},
+                                       {"action": "screenshot"})
+        self.assertNotIn("isError", result)
+        self.assertEqual(texts[2:], ["image", "Screenshot is 10x5."])
+        self.desktop.click.assert_called_once_with("left", 1, coordinate=[1, 2])
+        self.desktop.type_text.assert_called_once_with(text="hi")
+
+    def test_it_stops_at_the_first_failure(self):
+        self.desktop.type_text.side_effect = server.DesktopError("no focus")
+        result, texts = self.run_batch({"action": "wait", "duration": 1}, {"action": "type", "text": "hi"},
+                                       {"action": "key", "text": "Return"})
+        self.assertTrue(result["isError"])
+        self.assertEqual(texts[1:], ["type: Error: no focus",
+                                     "key: Not executed: an earlier computer action in this turn failed."])
+        self.desktop.press_key.assert_not_called()
+
+    def test_coordinates_belong_to_the_screenshot_from_before(self):
+        click = {"action": "left_click", "coordinate": [1, 1]}
+        self.run_batch(click, {"action": "screenshot"}, click)
+        self.assertEqual(self.seen, ["before", "before"])
+        self.assertEqual(self.desktop.view, "after")
+
+    def test_without_one_they_belong_to_the_first_in_the_batch(self):
+        self.desktop.picture = self.desktop.view = None
+        self.run_batch({"action": "screenshot"}, {"action": "left_click", "coordinate": [1, 1]})
+        self.assertEqual(self.seen, ["after"])
+
+    def test_questions_are_not_for_batches(self):
+        for name in (*server.ALONE, "computer_batch", None):
+            with self.subTest(name=name):
+                self.assertTrue(self.run_batch({"action": name})[0]["isError"])
+        self.desktop.request_full_control.assert_not_called()
 
 
 class ServerProcessTests(unittest.TestCase):

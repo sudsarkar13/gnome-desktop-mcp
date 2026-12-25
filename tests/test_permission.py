@@ -122,14 +122,14 @@ class SettledTests(unittest.TestCase):
         chat._need("files", "Files")
         self.ask.assert_not_called()
         chat._need("mail", "Mail")
-        chat._ask_for_control()
+        chat.request_full_control("")
         self.assertEqual(self.ask.call_count, 2)
 
     def test_everything(self):
         self.settle("everything", "always")
         chat = self.chat()
         chat._need("files", "Files")
-        chat._ask_for_control()
+        chat.request_full_control("")
         self.ask.assert_not_called()
 
     def test_never(self):
@@ -140,7 +140,7 @@ class SettledTests(unittest.TestCase):
         with self.assertRaisesRegex(DesktopError, "never wants Mail"):
             chat._need("mail", "Mail")
         with self.assertRaisesRegex(DesktopError, "does not want their mouse"):
-            chat._ask_for_control()
+            chat.request_full_control("")
         self.ask.assert_not_called()
 
     def test_only_allowing_needs_a_confirmation(self):
@@ -178,6 +178,82 @@ class SettledTests(unittest.TestCase):
             self.desktop._need_typing("terminal", "Terminal")
 
 
+class ChatTests(unittest.TestCase):
+    """Questions are shown in the chat if the client can do that."""
+
+    def setUp(self):
+        self.chat = mock.patch.object(server, "chat", server.Chat()).start()
+        self.outside = mock.patch.object(server, "ask_outside", return_value="outside").start()
+        self.sent = []
+        mock.patch.object(server, "send", side_effect=self.sent.append).start()
+        mock.patch.object(server, "pump").start()
+        self.clock = mock.patch.object(server.time, "monotonic", side_effect=[0, 60]).start()
+        self.addCleanup(mock.patch.stopall)
+        self.chat.can_ask = True
+        self.chat.current = 7
+
+    def ask(self, *messages):
+        """Ask while the client sends these messages."""
+        incoming = [json.dumps(message).encode() for message in messages]
+
+        def receive():
+            self.chat.open = bool(incoming)
+            self.chat.lines += incoming[:1]
+            del incoming[:1]
+
+        with mock.patch.object(self.chat, "receive", side_effect=receive):
+            return server.ask("Claude wants to use:", "Files")
+
+    def reply(self, action):
+        return {"id": "question-1", "result": {"action": action}}
+
+    def test_which_clients_can_ask(self):
+        for capabilities, expected in (({}, False), ({"elicitation": {}}, True), ({"elicitation": {"form": {}}}, True),
+                                       ({"elicitation": {"url": {}}}, False)):
+            with self.subTest(capabilities=capabilities):
+                server.handle(None, {"method": "initialize", "params": {"capabilities": capabilities}})
+                self.assertEqual(self.chat.can_ask, expected)
+
+    def test_the_question(self):
+        self.ask(self.reply("decline"))
+        self.assertEqual(self.sent[0]["params"], {
+            "message": "Claude wants to use:\n\nFiles\n\nSubmit or Accept allows this, Decline refuses it.",
+            "requestedSchema": {"type": "object", "properties": {}}})
+
+    def test_answers(self):
+        for action, expected in (("accept", True), ("decline", False), ("cancel", None)):
+            with self.subTest(action=action):
+                self.chat.questions = 0
+                self.clock.side_effect = [0, 60]
+                self.assertIs(self.ask(self.reply(action)), expected)
+        self.outside.assert_not_called()
+
+    def test_a_question_nobody_saw_becomes_a_notification(self):
+        self.assertEqual(self.ask({"id": "question-1", "error": {"code": -32601}}), "outside")
+        self.chat.questions = 0
+        self.clock.side_effect = [0, 0.1]
+        self.assertEqual(self.ask(self.reply("cancel")), "outside")
+
+    def test_a_client_that_cannot_ask_gets_a_notification(self):
+        self.chat.can_ask = False
+        self.assertEqual(self.ask(), "outside")
+        self.assertEqual(self.sent, [])
+
+    def test_other_messages_wait_until_it_is_answered(self):
+        request = {"id": 8, "method": "ping"}
+        self.assertIs(self.ask(request, self.reply("accept")), True)
+        self.assertEqual([json.loads(line) for line in self.chat.lines], [request])
+
+    def test_stopping_the_chat_withdraws_the_question(self):
+        other = {"method": "notifications/cancelled", "params": {"requestId": 6}}
+        stop = {"method": "notifications/cancelled", "params": {"requestId": 7}}
+        self.assertIsNone(self.ask(other, stop, self.reply("accept")))
+        self.assertEqual(self.sent[-1], {"method": "notifications/cancelled", "params": {"requestId": "question-1"}})
+
+    def test_a_client_that_goes_away_is_no_answer(self):
+        self.assertIsNone(self.ask())
+
+
 class AskingTests(unittest.TestCase):
     """Every app is asked about once in a chat."""
 
@@ -190,7 +266,7 @@ class AskingTests(unittest.TestCase):
     def test_an_allowed_app_is_not_asked_about_again(self):
         self.desktop._need("files", "Files")
         self.desktop._need("files", "Files")
-        self.ask.assert_called_once_with("Let Claude use Files?", "")
+        self.ask.assert_called_once_with("Claude wants to use:", "• Files\n\nAllowed until this chat ends.")
         self.shell.assert_called_once_with("Allow", "(s)", '["calc", "files"]')
 
     def test_a_refusal_sticks(self):
@@ -208,6 +284,20 @@ class AskingTests(unittest.TestCase):
                 self.desktop._need("files", "Files")
         self.assertEqual(self.ask.call_count, 2)
 
+    def test_several_apps_are_one_question(self):
+        with mock.patch.object(server, "warning", side_effect={"files": "Can access all your files"}.get):
+            self.desktop._settle({"calc": "Calc", "files": "Files", "mail": "Mail"}, "To send the report.")
+        self.ask.assert_called_once_with(
+            "Claude wants to use:", "• Files – Can access all your files\n• Mail\n\nTo send the report.\n\n"
+            "Allowed until this chat ends.")
+        self.assertEqual(self.desktop.allowed, {"calc", "files", "mail"})
+
+    def test_refusing_several_apps_refuses_each(self):
+        self.ask.return_value = False
+        with self.assertRaisesRegex(server.DesktopError, "did not allow Files, Mail"):
+            self.desktop._settle({"files": "Files", "mail": "Mail"})
+        self.assertEqual((self.desktop.allowed, self.desktop.denied), ({"calc"}, {"files", "mail"}))
+
     def test_claude_and_the_system_are_never_asked_about(self):
         for app in ("claude-desktop", "gnome-shell", "xdg-desktop-portal-gnome"):
             with self.subTest(app=app):
@@ -216,7 +306,7 @@ class AskingTests(unittest.TestCase):
         self.ask.assert_not_called()
 
     def test_an_answer_after_the_session_ended_does_not_count(self):
-        def end(*_):
+        def end(*_, **__):
             self.desktop.session = None
             return True
 
@@ -240,7 +330,7 @@ class RiskTests(unittest.TestCase):
 
     def test_other_apps_do_not(self):
         for kinds, word in (("Network;WebBrowser", "signed in"), ("GTK;Settings", "computer works"),
-                            ("GTK;FileManager", "delete"), ("GTK;TextEditor", ""), ("", "")):
+                            ("GTK;FileManager", "all your files"), ("GTK;TextEditor", ""), ("", "")):
             with self.subTest(kinds=kinds):
                 text, runs = self.warning(kinds)
                 self.assertFalse(runs)
@@ -257,35 +347,63 @@ class StartTests(unittest.TestCase):
         self.lock = mock.patch.object(server, "bus_name", return_value=1).start()
         self.request = mock.patch.object(self.desktop, "_request", side_effect=server.DesktopError("asked")).start()
         mock.patch.object(server, "session_bus").start()
+        mock.patch.object(server, "app_choice", return_value="ask").start()
+        mock.patch.object(server, "find_installed").start()
+        mock.patch.object(server, "app_id", return_value=("files", "Files")).start()
+        self.ask = mock.patch.object(server, "ask", return_value=True).start()
         self.addCleanup(mock.patch.stopall)
+
+    def start(self):
+        return self.desktop.request_access(["Files"], "To tidy up.")
 
     def test_an_old_or_missing_extension_is_explained_before_asking_for_the_screen(self):
         for reply, words in ((None, "not loaded"), (("0.1.0",), "still running version 0.1.0")):
             with self.subTest(reply=reply):
                 self.shell.return_value = reply
                 with self.assertRaisesRegex(server.DesktopError, words):
-                    self.desktop.start()
-        self.request.assert_not_called()
+                    self.start()
+        self.ask.assert_not_called()
 
     def test_another_chat_using_the_desktop(self):
         self.lock.return_value = 3
         with self.assertRaisesRegex(server.DesktopError, "Another chat"):
-            self.desktop.start()
-        self.request.assert_not_called()
+            self.start()
+        self.ask.assert_not_called()
 
     def test_the_lock_is_given_back_when_starting_fails(self):
         with self.assertRaisesRegex(server.DesktopError, "asked"):
-            self.desktop.start()
+            self.start()
         self.assertEqual([call.args[0] for call in self.lock.call_args_list], ["RequestName", "ReleaseName"])
         self.assertFalse(self.desktop.locked)
 
-    def test_a_session_the_user_stopped_needs_a_new_yes(self):
-        self.desktop._closed()
-        with mock.patch.object(server, "ask", return_value=False) as ask:
-            with self.assertRaisesRegex(server.DesktopError, "user stopped the session"):
-                self.desktop.start()
-        ask.assert_called_once()
+    def test_a_refusal_starts_nothing(self):
+        self.ask.return_value = False
+        with self.assertRaisesRegex(server.DesktopError, "did not allow Files"):
+            self.start()
         self.request.assert_not_called()
+        self.assertFalse(self.desktop.locked)
+
+    def test_a_session_the_user_stopped_needs_a_new_yes(self):
+        self.desktop.allowed = {"files"}
+        self.desktop._closed()
+        self.ask.return_value = False
+        for _ in range(2):  # changing their mind is fine
+            with self.assertRaisesRegex(server.DesktopError, "did not allow Files"):
+                self.start()
+        self.assertIn("You stopped it earlier", self.ask.call_args.args[1])
+        self.assertEqual(self.ask.call_count, 2)
+        self.request.assert_not_called()
+
+    def test_adding_apps_keeps_the_session(self):
+        self.desktop.session = "/session"
+        self.assertIn("You may use Files", self.start())
+        self.request.assert_not_called()
+        self.lock.assert_not_called()
+        self.assertIn("files", self.desktop.allowed)
+
+    def test_no_apps(self):
+        with self.assertRaisesRegex(server.DesktopError, "Name the apps"):
+            self.desktop.request_access([], "")
 
 
 class ExtensionCallTests(unittest.TestCase):
