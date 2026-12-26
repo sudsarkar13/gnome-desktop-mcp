@@ -46,7 +46,7 @@ STORE_PATH = "/org/freedesktop/impl/portal/PermissionStore"
 NOTIFICATIONS = "org.freedesktop.Notifications"
 NOTIFICATIONS_PATH = "/org/freedesktop/Notifications"
 
-VERSION = "0.11.0"
+VERSION = "0.12.0"
 # held on the session bus while a session runs, so only one chat uses the desktop
 LOCK = "local.ComputerUse.Session"
 
@@ -277,13 +277,24 @@ class Chat:
         self.questions = 0
         self.current = None  # id of the request being handled
 
-    def receive(self):
+    def receive(self, timeout=0.5):
         """Wait a moment for more lines."""
-        if select.select([sys.stdin], [], [], 0.5)[0]:
+        if select.select([sys.stdin], [], [], timeout)[0]:
             chunk = os.read(sys.stdin.fileno(), 65536)
             self.open = bool(chunk)
             *lines, self.pending = (self.pending + chunk).split(b"\n")
             self.lines += lines
+
+    def _is_stop(self, message):
+        return (message.get("method") == "notifications/cancelled"
+                and message.get("params", {}).get("requestId") == self.current)
+
+    def stopped(self):
+        """Whether the user stopped the request being handled."""
+        if self.current is None:
+            return False
+        self.receive(0)
+        return any(self._is_stop(parse(line)) for line in self.lines)
 
     def ask(self, question):
         """Show the user a question and wait for the answer. Returns the client's reply, or
@@ -301,8 +312,7 @@ class Chat:
                 if message.get("id") == number and "method" not in message:
                     self.lines.remove(line)
                     return message
-                if (message.get("method") == "notifications/cancelled"
-                        and message.get("params", {}).get("requestId") == self.current):
+                if self._is_stop(message):
                     send({"method": "notifications/cancelled", "params": {"requestId": number}})
                     return None
         return None
@@ -341,8 +351,9 @@ def ask_outside(question, details, timeout=120):
             answer.setdefault("allowed", signal == "ActionInvoked" and value == "allow")
             loop.quit()
 
-    def on_timeout():
-        loop.quit()
+    def on_tick():
+        if time.monotonic() > end or chat.stopped():
+            loop.quit()
         return GLib.SOURCE_CONTINUE
 
     def call(method, parameters):
@@ -352,7 +363,8 @@ def ask_outside(question, details, timeout=120):
     watches = [bus.signal_subscribe(NOTIFICATIONS, NOTIFICATIONS, name, NOTIFICATIONS_PATH,
                                     None, Gio.DBusSignalFlags.NONE, on_signal)
                for name in ("ActionInvoked", "NotificationClosed")]
-    timer = GLib.timeout_add_seconds(timeout, on_timeout)
+    end = time.monotonic() + timeout
+    timer = GLib.timeout_add_seconds(1, on_tick)
     try:
         answer["id"] = call("Notify", GLib.Variant("(susssasa{sv}i)", (
             "Computer use", 0, "dialog-question", question, details,
@@ -533,19 +545,26 @@ def walk(node, depth=0):
             yield from walk(child, depth + 1)
 
 
+def window_of(app):
+    """The topmost window of an accessible app."""
+    pid = app.get_process_id()
+    titles = {window.get_name() for window in children(app)}
+    listed = windows()
+    found = [w for w in listed if w["pid"] == pid] or [w for w in listed if w["title"] and w["title"] in titles]
+    return found[-1] if found else None
+
+
 def find_apps(name):
-    """Accessible apps with a window that have this in their name, or else in a window title."""
+    """Accessible apps with a window that have this in their name, or else in the name
+    list_windows shows or in a window title."""
     wanted = name.lower()
-    named, titled = [], []
-    for app in children(Atspi.get_desktop(0)):
-        app_name = app.get_name() or ""
-        if off_limits(app_name):
-            continue
-        if wanted in app_name.lower():
-            named.append(app)
-        elif any(wanted in (window.get_name() or "").lower() for window in children(app)):
-            titled.append(app)
-    return [app for app in named if app.get_child_count()] if named else titled
+    apps = [app for app in children(Atspi.get_desktop(0)) if not off_limits(app.get_name() or "")]
+    named = [app for app in apps if wanted in (app.get_name() or "").lower()]
+    if named:
+        return [app for app in named if app.get_child_count()]
+    return ([app for app in apps if wanted in (window_of(app) or {"name": ""})["name"].lower()]
+            or [app for app in apps
+                if any(wanted in (window.get_name() or "").lower() for window in children(app))])
 
 
 def can_press(node):
@@ -733,6 +752,7 @@ class Desktop:
     def _closed(self):
         """GNOME closed the session, which happens when the user stops it."""
         self.stopped_by_user = True
+        self.allowed = set()
         self.may_take_over = None
         self._teardown()
 
@@ -758,6 +778,8 @@ class Desktop:
                 "No active desktop session. The user may have stopped sharing. "
                 "Call request_access only if the user wants Claude to continue."
             )
+        if chat.stopped():
+            raise DesktopError("The user stopped this.")
 
     # -- what the user allowed -------------------------------------------
 
@@ -833,20 +855,26 @@ class Desktop:
             self.allowed -= {app} if app else set(self.allowed)
             self.denied -= {app} if app else set(self.denied)
             self._share_allowed()
+            if answer != "always":
+                self.elements = []  # they may be from an app this was about
         if not app:
             self.may_take_over = None
         return f"Saved for every chat: {answer} for {what}. Tell the user."
 
     # -- seeing ----------------------------------------------------------
 
+    def _title(self, window):
+        app = window["app"]
+        if app in self.allowed:
+            return repr(window["title"])
+        if app in self.denied or app_choice(app) == "never":
+            return "(the user did not allow it)"
+        return "(the user has not been asked yet)"
+
     def list_windows(self):
         self._require()
-        return "\n".join(
-            f"{w['id']} {w['name']}: "
-            + (repr(w["title"]) if w["app"] in self.allowed else "(the user has not been asked yet)")
-            + f" {w['width']}x{w['height']}"
-            for w in visible_windows()
-        )
+        return "\n".join(f"{w['id']} {w['name']}: {self._title(w)} {w['width']}x{w['height']}"
+                         for w in visible_windows())
 
     def _screen_picture(self, monitor):
         """A whole monitor without Claude's window and the apps that aren't allowed."""
@@ -947,17 +975,9 @@ class Desktop:
         _, data = part.scale_simple(*size, GdkPixbuf.InterpType.BILINEAR).save_to_bufferv("png", [], [])
         return data, size
 
-    def _window_of(self, app):
-        """The topmost window of an accessible app."""
-        pid = app.get_process_id()
-        titles = {window.get_name() for window in children(app)}
-        found = [w for w in windows() if w["pid"] == pid] \
-            or [w for w in windows() if w["title"] and w["title"] in titles]
-        return found[-1] if found else None
-
     def _identify(self, app):
         """The window of an accessible app, or just its name if it has none."""
-        return self._window_of(app) or {"app": app.get_name(), "name": app.get_name()}
+        return window_of(app) or {"app": app.get_name(), "name": app.get_name()}
 
     def list_elements(self, app, containing=""):
         self._require()
@@ -968,7 +988,7 @@ class Desktop:
                                "If it has no window, open_application can show one.")
         for match in apps:
             self._need_to_see(self._identify(match))
-        window = self._window_of(apps[-1])
+        window = window_of(apps[-1])
         if window:
             shell("Watch", "(u)", window["id"])
         self.elements = []
@@ -1015,7 +1035,7 @@ class Desktop:
         return self.elements[element]
 
     def _show_cursor_on(self, node):
-        window = self._window_of(node.get_application())
+        window = window_of(node.get_application())
         component = node.get_component_iface()
         if not window or not component:
             return

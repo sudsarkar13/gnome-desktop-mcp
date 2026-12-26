@@ -14,7 +14,7 @@ Not affiliated with Anthropic.
 
 ![Calculator being driven by the orange cursor, with the Claude window moved to the right](screenshots/working.png)
 
-*This is what you see when the real mouse is in use: the owner's own desktop, which uses a customised Ubuntu theme. That is why there is an Apple icon in the top left corner. The Claude window stays visible to you, and its text is blurred here for privacy. It is never part of what Claude captures, as shown below.*
+*This is what you see when the real mouse is in use: the owner's own desktop, which uses a customised Ubuntu theme. That is why there is an Apple icon in the top left corner. The Claude window stays visible to you, and its text is blurred here for privacy. It is never part of what Claude captures, as shown below. The picture is from an earlier version: other apps are now minimized, and the notice says that Esc stops it.*
 
 ## What it does
 
@@ -92,7 +92,7 @@ Run `/usr/bin/python3 ~/.local/share/claude-computer-use/server.py` as a stdio s
 
 Ask for something on your screen, such as "open Calculator and work out 128 times 47". The first time, GNOME asks you to share the screen.
 
-To stop at any moment, use the stop button in the orange indicator on the top bar. While your mouse and keyboard are in use, pressing Esc does the same.
+To stop at any moment, use the stop button in the orange indicator on the top bar. While your mouse and keyboard are in use, pressing Esc does the same. Stopping the answer in the chat ends what is running, but keeps the session.
 
 ## How it works
 
@@ -148,7 +148,7 @@ To take the permission back, open **Revoke Computer Use Access** from the app gr
 /usr/bin/python3 ~/.local/share/claude-computer-use/server.py --revoke
 ```
 
-Apart from that, you are asked about the apps a task needs, all in one question. It appears in the chat if your client supports [MCP elicitation](https://modelcontextprotocol.io/specification/2025-06-18/client/elicitation), and as a notification if not. The client decides what the buttons are called: **Submit** or **Accept** allows, **Decline** refuses. Your answer counts until the chat ends. Until you allow an app:
+Apart from that, you are asked about the apps a task needs, all in one question. It appears in the chat if your client supports [MCP elicitation](https://modelcontextprotocol.io/specification/2025-06-18/client/elicitation), and as a notification if not. The client decides what the buttons are called: **Submit** or **Accept** allows, **Decline** refuses. Your answer counts until the chat ends or you stop the session. Until you allow an app:
 
 - its windows and menus are left out of whole-screen screenshots, and their titles out of the window list
 - its controls can't be listed or pressed

@@ -51,6 +51,7 @@ class PermissionTests(DesktopTestCase):
             with self.assertRaisesRegex(ToolError, "did not allow test.green"):
                 self.server("list_elements", app="Green")
         self.assertEqual(len(self.questions()), 2)
+        self.assertIn("test.green: (the user did not allow it)", self.server("list_windows"))
         self.assertIsNone(self.server("screenshot").find(GREEN))
         self.answer("Allow")  # the mouse, not the app
         with self.assertRaisesRegex(ToolError, "no app the user allowed"):
@@ -223,6 +224,7 @@ class PictureTests(DesktopTestCase):
         time.sleep(1)  # it is written down after it is answered
         self.assertEqual(self.questions()[-1], question(
             "• Files – Can access all your files", "To look at the window that test.green opened."))
+        self.assertIn("button", self.server("list_elements", app="Files"))
 
 
 class ClickTests(DesktopTestCase):
@@ -371,6 +373,16 @@ class SessionTests(DesktopTestCase):
             self.start()
         self.answer("Allow")
         self.start()
+
+    def test_stopping_the_chat_stops_a_batch(self):
+        self.start()
+        self.server.send("computer_batch", actions=[{"action": "wait", "duration": 60}, {"action": "list_windows"}])
+        time.sleep(0.5)
+        self.server.write({"method": "notifications/cancelled", "params": {"requestId": self.server.number}})
+        texts = [block["text"] for block in self.server.read(5)["content"]]
+        self.assertEqual(texts[0], "wait: Error: The user stopped this.")
+        self.assertIn("Not executed", texts[1])
+        self.server("list_windows")
 
     def test_other_programs_get_nothing_from_the_extension(self):
         def refused(*call):

@@ -78,6 +78,13 @@ class ListWindowsTests(unittest.TestCase):
         self.assertEqual(text.splitlines(), ["1 Calc: 'Calculator' 300x400",
                                              "4 Bank: (the user has not been asked yet) 50x50"])
 
+    def test_refused_apps_are_marked(self):
+        desktop = active_desktop()
+        desktop.denied = {"bank"}
+        with mock.patch.object(server, "windows", return_value=[open_window(1, "bank"), open_window(2, "mail")]), \
+                mock.patch.object(server, "app_choice", side_effect={"bank": "ask", "mail": "never"}.get):
+            self.assertEqual(desktop.list_windows().count("(the user did not allow it)"), 2)
+
 
 @unittest.skipUnless(Gst.ElementFactory.find("pngenc"), "needs the GStreamer png encoder")
 class ScreenshotTests(unittest.TestCase):

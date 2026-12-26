@@ -42,6 +42,18 @@ class OffLimitsTests(unittest.TestCase):
 
 
 class FindAppsTests(unittest.TestCase):
+    def setUp(self):
+        self.windows = mock.patch.object(server, "windows", return_value=[]).start()
+        self.addCleanup(mock.patch.stopall)
+
+    def test_matches_the_name_in_the_window_list(self):
+        files = app("org.gnome.Nautilus", window("Home"))
+        editor = app("gedit", window("files.txt"))
+        self.windows.return_value = [open_window(1, "files", "Home", pid=5),
+                                     open_window(2, "gedit", "files.txt", pid=6)]
+        with desktop_with(editor, files):
+            self.assertEqual(server.find_apps("Files"), [files])
+
     def test_matches_the_app_name_or_a_window_title(self):
         calculator = app("gnome-calculator", window("Calculator"))
         editor = app("gedit", window("notes.txt - Text Editor"))

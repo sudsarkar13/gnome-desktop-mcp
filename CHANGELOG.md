@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.12.0 - 2026-12-26
+
+- Stopping Claude in the chat now also stops what is running, such as a long wait, typing or the rest of a batch. Before, it went on to the end.
+- "Never use" and "ask me again" now count for controls that were listed before you said so. They could still be pressed.
+- After you stop a session, all apps need a new yes. Before, you were asked about one and those you had allowed earlier came back with it.
+- An app's controls can be listed by the name in the window list. Files, for example, was not found by its name.
+- The window list tells Claude when you did not allow an app, instead of saying you had not been asked yet.
+- The simulated user in the tests no longer presses Share before everything in the sharing dialog is switched on.
+
 ## 0.11.0 - 2026-12-26
 
 - When an app turns out to be needed later, the question now says what for. If another app opened the window, such as a file chooser, it names that app.

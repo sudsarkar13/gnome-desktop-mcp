@@ -3,5 +3,5 @@
   "name": "Computer Use Cursor",
   "description": "Shows what is being done while the desktop is being controlled and with a second cursor.",
   "shell-version": ["50"],
-  "version-name": "0.11.0"
+  "version-name": "0.12.0"
 }

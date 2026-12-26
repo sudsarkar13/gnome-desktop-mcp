@@ -164,6 +164,13 @@ class SettledTests(unittest.TestCase):
             self.desktop._need("files", "Files")
             self.ask.assert_called_once()
 
+    def test_controls_listed_before_a_change_of_mind_are_gone(self):
+        for answer, left in (("always", 1), ("never", 0), ("ask", 0)):
+            with self.subTest(answer=answer):
+                self.desktop.elements = [mock.Mock()]
+                self.settle("Files", answer)
+                self.assertEqual(len(self.desktop.elements), left)
+
     def test_revoking_forgets_the_choices(self):
         self.settle("everything", "always")
         server.revoke()
@@ -196,7 +203,7 @@ class ChatTests(unittest.TestCase):
         """Ask while the client sends these messages."""
         incoming = [json.dumps(message).encode() for message in messages]
 
-        def receive():
+        def receive(_timeout=0.5):
             self.chat.open = bool(incoming)
             self.chat.lines += incoming[:1]
             del incoming[:1]
@@ -249,6 +256,17 @@ class ChatTests(unittest.TestCase):
         stop = {"method": "notifications/cancelled", "params": {"requestId": 7}}
         self.assertIsNone(self.ask(other, stop, self.reply("accept")))
         self.assertEqual(self.sent[-1], {"method": "notifications/cancelled", "params": {"requestId": "question-1"}})
+
+    def test_stopping_the_chat_ends_a_running_tool(self):
+        desktop = active_desktop()
+        stop = {"method": "notifications/cancelled", "params": {"requestId": 7}}
+        with mock.patch.object(self.chat, "receive") as receive:
+            self.chat.lines = [json.dumps({**stop, "params": {"requestId": 6}}).encode()]
+            desktop._require()
+            self.chat.lines.append(json.dumps(stop).encode())
+            with self.assertRaisesRegex(server.DesktopError, "The user stopped this"):
+                desktop._require()
+        receive.assert_called_with(0)
 
     def test_a_client_that_goes_away_is_no_answer(self):
         self.assertIsNone(self.ask())
@@ -428,6 +446,12 @@ class StartTests(unittest.TestCase):
         self.assertIn("You stopped it earlier", self.ask.call_args.args[1])
         self.assertEqual(self.ask.call_count, 2)
         self.request.assert_not_called()
+
+    def test_a_stopped_session_forgets_every_app(self):
+        self.desktop.session = "/session"
+        self.desktop.allowed = {"files", "mail"}
+        self.desktop._closed()
+        self.assertEqual(self.desktop.allowed, set())
 
     def test_adding_apps_keeps_the_session(self):
         self.desktop.session = "/session"

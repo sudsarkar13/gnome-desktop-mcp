@@ -45,9 +45,8 @@ def accept_sharing(app):
     for node in found:
         states = node.get_state_set()
         chosen = states.contains(Atspi.StateType.CHECKED) or states.contains(Atspi.StateType.PRESSED)
-        if node.get_role_name() in ("toggle button", "switch") and not chosen:
-            press(node)
-            time.sleep(0.3)  # a switch is listed twice, so let the second one catch up
+        if node.get_role_name() in ("toggle button", "switch") and not chosen and press(node):
+            return  # look again whether it is on before sharing
     press(share)
     time.sleep(1)  # GTK can crash when the dialog is read while it closes
 
