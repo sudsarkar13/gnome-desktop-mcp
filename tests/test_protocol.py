@@ -199,7 +199,7 @@ class OfficialToolTests(unittest.TestCase):
 
 class BatchTests(unittest.TestCase):
     def setUp(self):
-        self.desktop = mock.MagicMock(picture="picture", view="before", view_window=1)
+        self.desktop = mock.MagicMock(picture="picture", view="before", view_window=1, just_allowed=[])
         self.desktop.screenshot.side_effect = self.screenshot
         self.seen = []
         self.desktop.click.side_effect = lambda *_, **__: self.seen.append(self.desktop.view)
@@ -240,6 +240,12 @@ class BatchTests(unittest.TestCase):
         self.desktop.picture = self.desktop.view = None
         self.run_batch({"action": "screenshot"}, {"action": "left_click", "coordinate": [1, 1]})
         self.assertEqual(self.seen, ["after"])
+
+    def test_an_app_allowed_on_the_way_is_mentioned_where_it_was(self):
+        self.desktop.open_app.side_effect = lambda **_: self.desktop.just_allowed.append("Files")
+        _, texts = self.run_batch({"action": "open_application", "app": "Files"}, {"action": "screenshot"})
+        self.assertEqual(texts, ["The user was just asked and allowed Files.",
+                                 "Done. Check the result before the next step.", "image", "Screenshot is 10x5."])
 
     def test_questions_are_not_for_batches(self):
         for name in (*server.ALONE, "computer_batch", None):

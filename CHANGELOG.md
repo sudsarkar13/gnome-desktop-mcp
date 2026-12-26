@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.11.0 - 2026-12-26
+
+- When an app turns out to be needed later, the question now says what for. If another app opened the window, such as a file chooser, it names that app.
+- Claude is told when you have just allowed an app during a step.
+
 ## 0.10.0 - 2026-12-26
 
 Permission

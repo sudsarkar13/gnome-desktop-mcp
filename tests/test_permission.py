@@ -12,7 +12,7 @@ from gi.repository import GLib
 import server
 from server import DesktopError
 
-from .helpers import active_desktop, idle_desktop
+from .helpers import active_desktop, idle_desktop, open_window
 
 
 class TokenFileTests(unittest.TestCase):
@@ -268,6 +268,41 @@ class AskingTests(unittest.TestCase):
         self.desktop._need("files", "Files")
         self.ask.assert_called_once_with("Claude wants to use:", "• Files\n\nAllowed until this chat ends.")
         self.shell.assert_called_once_with("Allow", "(s)", '["calc", "files"]')
+
+    def call(self, name, **arguments):
+        result = server.handle(self.desktop, {"method": "tools/call", "params": {
+            "name": name, "arguments": arguments}})
+        return [block["text"] for block in result["content"]]
+
+    def test_the_question_says_what_it_is_for(self):
+        windows = [open_window(1, "files", "Load Chess Game", opener="Chess"), open_window(2, "mail", "Inbox")]
+        with mock.patch.object(server, "windows", return_value=windows), \
+                mock.patch.object(server.time, "sleep"):
+            for window in windows:
+                self.call("screenshot", window=window["id"])
+        self.assertEqual([asked.args[1].split("\n\n")[1] for asked in self.ask.call_args_list],
+                         ["To look at the window that Chess opened.", "To look at its window."])
+
+    def test_claude_is_told_once_that_the_user_allowed_an_app(self):
+        node = mock.Mock()
+        self.desktop.elements = [node]
+        with mock.patch.object(self.desktop, "_identify", return_value=open_window(app="files")), \
+                mock.patch.object(self.desktop, "_show_cursor_on"), mock.patch.object(server, "Atspi"):
+            first, second = [self.call("set_text", element=0, text="hi") for _ in range(2)]
+        self.assertEqual(first, ["The user was just asked and allowed Files.", *second])
+        self.assertIn("To fill in a field.", self.ask.call_args.args[1])
+
+    def test_claude_is_told_even_if_the_tool_then_fails(self):
+        self.shell.return_value = None
+        with mock.patch.object(server, "windows", return_value=[open_window(1, "files")]), \
+                mock.patch.object(server.time, "sleep"):
+            self.assertEqual(self.call("screenshot", window=1), [
+                "The user was just asked and allowed Files.", "Error: Could not capture that window."])
+
+    def test_nothing_is_said_about_an_app_nobody_was_asked_about(self):
+        with mock.patch.object(server, "app_choice", return_value="always"):
+            self.desktop._need("files", "Files")
+        self.assertEqual(self.desktop.just_allowed, [])
 
     def test_a_refusal_sticks(self):
         self.ask.return_value = False

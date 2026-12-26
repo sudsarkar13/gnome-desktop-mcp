@@ -46,7 +46,7 @@ STORE_PATH = "/org/freedesktop/impl/portal/PermissionStore"
 NOTIFICATIONS = "org.freedesktop.Notifications"
 NOTIFICATIONS_PATH = "/org/freedesktop/Notifications"
 
-VERSION = "0.10.0"
+VERSION = "0.11.0"
 # held on the session bus while a session runs, so only one chat uses the desktop
 LOCK = "local.ComputerUse.Session"
 
@@ -577,6 +577,7 @@ class Desktop:
         self.elements = []
         self.allowed = set()  # apps the user allowed in this chat
         self.denied = set()
+        self.just_allowed = []  # what Claude hasn't been told about yet
         self.may_take_over = None  # the user's answer about the real mouse and keyboard
         self.stopped_by_user = False
         self.locked = False
@@ -764,7 +765,8 @@ class Desktop:
         shell("Allow", "(s)", json.dumps(sorted(self.allowed)))
 
     def _settle(self, apps, reason=""):
-        """Make sure the user allows these apps, with one question for all the new ones."""
+        """Make sure the user allows these apps, with one question for all the new ones.
+        Returns the names it asked about."""
         for app, name in apps.items():
             if off_limits(app) or off_limits(name):
                 raise DesktopError(f"{name} is off limits.")
@@ -791,13 +793,19 @@ class Desktop:
         self.allowed |= set(apps)
         if self.session:
             self._share_allowed()
+        return list(new.values())
 
-    def _need(self, app, name):
+    def _need(self, app, name, reason=""):
         if app not in self.allowed:
-            self._settle({app: name})
+            self.just_allowed += self._settle({app: name}, reason)
 
-    def _need_typing(self, app, name):
-        self._need(app, name)
+    def _need_to_see(self, window):
+        opener = window.get("opener")
+        self._need(window["app"], window["name"],
+                   f"To look at the window that {opener} opened." if opener else "To look at its window.")
+
+    def _need_typing(self, app, name, reason=""):
+        self._need(app, name, reason)
         if runs_commands(app):
             raise DesktopError(f"Typing in {name} is not allowed, because it can run commands. "
                                "Use your own tools for commands and files.")
@@ -894,7 +902,7 @@ class Desktop:
         area = next((w for w in visible_windows() if w["id"] == window), None)
         if not area:
             raise DesktopError(f"No window with id {window}.")
-        self._need(area["app"], area["name"])
+        self._need_to_see(area)
         shell("Watch", "(u)", window)
         time.sleep(0.4)  # a window behind others only starts redrawing now
         reply = shell("Capture", "(u)", window)
@@ -948,11 +956,8 @@ class Desktop:
         return found[-1] if found else None
 
     def _identify(self, app):
-        """An accessible app's id and name, the way the extension knows them."""
-        window = self._window_of(app)
-        if window:
-            return window["app"], window["name"]
-        return app.get_name(), app.get_name()
+        """The window of an accessible app, or just its name if it has none."""
+        return self._window_of(app) or {"app": app.get_name(), "name": app.get_name()}
 
     def list_elements(self, app, containing=""):
         self._require()
@@ -962,7 +967,7 @@ class Desktop:
                                "If it is still starting, try again in a moment. "
                                "If it has no window, open_application can show one.")
         for match in apps:
-            self._need(*self._identify(match))
+            self._need_to_see(self._identify(match))
         window = self._window_of(apps[-1])
         if window:
             shell("Watch", "(u)", window["id"])
@@ -998,7 +1003,7 @@ class Desktop:
     def open_app(self, app):
         self._require()
         app = find_installed(app)
-        self._need(*app_id(app))
+        self._need(*app_id(app), "To open it.")
         shell("KeepFocus")
         launch(app)
         time.sleep(2)
@@ -1030,7 +1035,8 @@ class Desktop:
 
     def set_text(self, element, text):
         node = self._element(element)
-        self._need_typing(*self._identify(node.get_application()))
+        window = self._identify(node.get_application())
+        self._need_typing(window["app"], window["name"], "To fill in a field.")
         self._show_cursor_on(node)
         if not (node.get_editable_text_iface()
                 and Atspi.EditableText.set_text_contents(node, text)):
@@ -1552,6 +1558,12 @@ def run_tool(desktop, name, args):
     return [{"type": "text", "text": "Done. Check the result before the next step." if message is None else message}]
 
 
+def news(desktop):
+    """What the user allowed while a tool ran, because its own result doesn't say so."""
+    names, desktop.just_allowed = desktop.just_allowed, []
+    return [{"type": "text", "text": f"The user was just asked and allowed {', '.join(names)}."}] if names else []
+
+
 def run_batch(desktop, actions):
     content = []
     before = latest = (desktop.picture, desktop.view, desktop.view_window)
@@ -1567,10 +1579,11 @@ def run_batch(desktop, actions):
         try:
             if name in ALONE:
                 raise DesktopError("Call this on its own, not in a batch.")
-            content += run_tool(desktop, name, {key: value for key, value in action.items() if key != "action"})
+            done = run_tool(desktop, name, {key: value for key, value in action.items() if key != "action"})
         except Exception as error:
-            content.append({"type": "text", "text": f"{name}: Error: {error}"})
+            done = [{"type": "text", "text": f"{name}: Error: {error}"}]
             failed = True
+        content += news(desktop) + done
         if name == "screenshot" and not failed:
             latest = (desktop.picture, desktop.view, desktop.view_window)
     if desktop.session:
@@ -1599,9 +1612,10 @@ def handle(desktop, message):
             name, args = params.get("name"), params.get("arguments") or {}
             if name == "computer_batch":
                 return run_batch(desktop, **args)
-            return {"content": run_tool(desktop, name, args)}
+            content = run_tool(desktop, name, args)
+            return {"content": news(desktop) + content}
         except Exception as error:  # report every failure to the model
-            return {"content": [{"type": "text", "text": f"Error: {error}"}], "isError": True}
+            return {"content": news(desktop) + [{"type": "text", "text": f"Error: {error}"}], "isError": True}
     return None
 
 

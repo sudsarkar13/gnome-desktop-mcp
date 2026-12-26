@@ -283,10 +283,12 @@ export default class ComputerUseExtension extends Extension {
     Windows() {
         return JSON.stringify(this._windows().map(window => {
             const {x, y, width, height} = window.get_frame_rect();
+            const opener = this._opener(window);
             return {
                 id: window.get_stable_sequence(),
                 pid: window.get_pid(),
                 ...this._app(window),
+                opener: opener && this._app(opener).name,
                 title: window.get_title(),
                 showing: window.showing_on_its_workspace() && window.located_on_workspace(
                     global.workspace_manager.get_active_workspace()),
@@ -328,14 +330,19 @@ export default class ComputerUseExtension extends Extension {
         Main.activateWindow(window);
     }
 
-    _app(window) {
-        // GNOME counts a dialog as the app it was opened for, even if another program
-        // shows it, such as the file chooser or a system prompt
+    // The other program's window a dialog was opened for, such as the file chooser
+    // or a system prompt.
+    _opener(window) {
         let parent = window;
         while (parent.get_transient_for())
             parent = parent.get_transient_for();
-        const app = parent.get_pid() === window.get_pid()
-            ? Shell.WindowTracker.get_default().get_window_app(window) : null;
+        return parent.get_pid() === window.get_pid() ? null : parent;
+    }
+
+    _app(window) {
+        // GNOME counts a dialog as the app it was opened for, even if another program shows it
+        const app = this._opener(window)
+            ? null : Shell.WindowTracker.get_default().get_window_app(window);
         const name = window.get_wm_class() ?? '';
         if (!app || app.is_window_backed()) {
             const installed = Shell.AppSystem.get_default().lookup_app(`${name}.desktop`);

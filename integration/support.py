@@ -82,9 +82,8 @@ class Server:
         text = result["content"][-1]["text"]
         if result.get("isError"):
             raise ToolError(text)
-        if result["content"][0]["type"] == "image":
-            return Picture(result["content"][0]["data"])
-        return text
+        picture = next((block for block in result["content"] if block["type"] == "image"), None)
+        return Picture(picture["data"]) if picture else text
 
     def __call__(self, tool, /, **arguments):
         self.send(tool, **arguments)

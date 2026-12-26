@@ -22,7 +22,8 @@ class PermissionTests(DesktopTestCase):
         self.assertTrue(self.server("screenshot", window=window).find(GREEN))
         self.server("screenshot", window=window)
         self.server("list_elements", app="Green")
-        self.assertEqual(self.questions(), [question("• Calculator", "To test."), question("• test.green")])
+        self.assertEqual(self.questions(), [question("• Calculator", "To test."),
+                                            question("• test.green", "To look at its window.")])
         self.assertIn("test.green: 'Green'", self.server("list_windows"))
 
     def test_several_apps_are_one_question(self):
@@ -108,7 +109,7 @@ class SettledTests(DesktopTestCase):
             self.server("screenshot", window=window)
         self.server("set_permission", what="paint", answer="ask")
         self.server("screenshot", window=window)
-        self.assertEqual(self.settled_questions()[-1], question("• Paint"))
+        self.assertEqual(self.settled_questions()[-1], question("• Paint", "To look at its window."))
 
     def settled_questions(self):
         time.sleep(1)  # they are written down after they are answered
@@ -217,6 +218,11 @@ class PictureTests(DesktopTestCase):
         time.sleep(3)
         self.assertIsNone(self.server("screenshot").find(BLUE))
         self.assertIn("Files: (the user has not been asked yet)", self.server("list_windows"))
+        self.server.send("screenshot", window=self.server.windows()["Files"])
+        self.assertEqual(self.server.read()["content"][0]["text"], "The user was just asked and allowed Files.")
+        time.sleep(1)  # it is written down after it is answered
+        self.assertEqual(self.questions()[-1], question(
+            "• Files – Can access all your files", "To look at the window that test.green opened."))
 
 
 class ClickTests(DesktopTestCase):

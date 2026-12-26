@@ -50,7 +50,7 @@ class ExtensionContractTests(unittest.TestCase):
         source = read("extension/extension.js")
         listing = source[source.index("    Windows()"):source.index("    Allow(")] \
             + source[source.index("    _app(window)"):source.index("    _isClaude(")]
-        for field in ("id", "pid", "app", "name", "title", "showing", "x", "y", "width", "height"):
+        for field in ("id", "pid", "app", "name", "opener", "title", "showing", "x", "y", "width", "height"):
             with self.subTest(field=field):
                 self.assertRegex(listing, rf"\b{field}\b")
 

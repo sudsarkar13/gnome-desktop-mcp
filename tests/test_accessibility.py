@@ -159,7 +159,7 @@ class PressAndTypeTests(unittest.TestCase):
         self.desktop.elements = [self.node]
         self.atspi = mock.patch.object(server, "Atspi").start()
         self.cursor = mock.patch.object(self.desktop, "_show_cursor_on").start()
-        mock.patch.object(self.desktop, "_identify", return_value=("calc", "Calculator")).start()
+        mock.patch.object(self.desktop, "_identify", return_value=open_window()).start()
         self.addCleanup(mock.patch.stopall)
 
     def test_press_moves_the_cursor_then_presses(self):
@@ -296,6 +296,7 @@ class OpenAppTests(unittest.TestCase):
         self.desktop.denied.clear()
         self.desktop.open_app("files")
         self.assertIn("test.Files", self.desktop.allowed)
+        self.assertIn("To open it.", self.asked.call_args.args[1])
 
     def test_claude_is_off_limits(self):
         (claude,) = self.apps("Claude")
